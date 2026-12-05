@@ -12,6 +12,7 @@ class AppConfig:
 
     rtsp_url: str
     model_path: str
+    device: str
     confidence: float
     max_frames: int
     reconnect_attempts: int
@@ -53,6 +54,7 @@ def load_config(show_window: bool) -> AppConfig:
     return AppConfig(
         rtsp_url=rtsp_url,
         model_path=os.getenv('YOLO_MODEL', 'yolov8n.pt'),
+        device=os.getenv('YOLO_DEVICE', 'auto').strip().lower(),
         confidence=_read_number('DETECTION_CONFIDENCE', '0.45', 0.05, 0.95),
         max_frames=int(_read_number('MAX_FRAMES', '10000000', 1, 1e9)),
         reconnect_attempts=int(_read_number('RECONNECT_ATTEMPTS', '5', 1, 50)),

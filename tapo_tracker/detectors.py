@@ -1,4 +1,5 @@
 '''Open source detectors: YOLOv8 (people/pets) and Haar cascade (faces).'''
+import logging
 from dataclasses import dataclass
 from typing import List, Sequence, Tuple
 
@@ -9,6 +10,44 @@ from ultralytics import YOLO
 Box = Tuple[int, int, int, int]
 COCO_LABELS = {0: 'person', 15: 'cat', 16: 'dog'}
 NO_TRACK_ID = -1
+VALID_DEVICES = ('auto', 'cpu', 'cuda')
+LOG = logging.getLogger(__name__)
+
+
+def cuda_nms_available() -> bool:
+    '''Return True only if torch sees a GPU and torchvision NMS runs on it.'''
+    try:
+        import torch
+        import torchvision
+    except ImportError as exc:
+        LOG.warning('torch/torchvision import failed (%s); using CPU', exc)
+        return False
+    if not torch.cuda.is_available():
+        return False
+    try:
+        boxes = torch.tensor([[0.0, 0.0, 1.0, 1.0]], device='cuda')
+        scores = torch.tensor([1.0], device='cuda')
+        torchvision.ops.nms(boxes, scores, 0.5)
+    except (RuntimeError, NotImplementedError) as exc:
+        LOG.warning(
+            'CUDA is available but torchvision has no CUDA NMS kernel (%s). '
+            'Falling back to CPU. Install a CUDA torchvision build that matches torch to use the GPU.',
+            type(exc).__name__,
+        )
+        return False
+    return True
+
+
+def select_device(requested: str) -> str:
+    '''Resolve auto/cpu/cuda into a concrete Ultralytics device string.'''
+    if requested not in VALID_DEVICES:
+        raise ValueError(f'YOLO_DEVICE must be one of {VALID_DEVICES}, got {requested!r}')
+    if requested == 'cpu':
+        return 'cpu'
+    cuda_ok = cuda_nms_available()
+    if requested == 'cuda' and not cuda_ok:
+        raise RuntimeError('YOLO_DEVICE=cuda but CUDA torch/torchvision is not usable')
+    return 'cuda:0' if cuda_ok else 'cpu'
 
 
 @dataclass(frozen=True)
@@ -24,7 +63,7 @@ class Detection:
 class ObjectTracker:
     '''Detects and tracks people, cats and dogs with YOLOv8 + ByteTrack.'''
 
-    def __init__(self, model_path: str, confidence: float) -> None:
+    def __init__(self, model_path: str, confidence: float, device: str = 'auto') -> None:
         if not model_path:
             raise ValueError('model_path must not be empty')
         if not 0.0 < confidence < 1.0:
@@ -34,6 +73,8 @@ class ObjectTracker:
         except Exception as exc:
             raise RuntimeError(f'Failed to load YOLO model {model_path!r}') from exc
         self._confidence = confidence
+        self._device = select_device(device)
+        LOG.info('Using device %s', self._device)
 
     def track(self, frame: np.ndarray) -> List[Detection]:
         '''Run tracking on a single BGR frame.'''
@@ -45,6 +86,7 @@ class ObjectTracker:
             conf=self._confidence,
             classes=list(COCO_LABELS),
             tracker='bytetrack.yaml',
+            device=self._device,
             verbose=False,
         )
         return _to_detections(results[0]) if results else []

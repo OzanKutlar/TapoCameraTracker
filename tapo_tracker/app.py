@@ -29,7 +29,7 @@ class Pipeline:
 def build_pipeline(config: AppConfig) -> Pipeline:
     '''Create all detectors and trackers.'''
     return Pipeline(
-        objects=ObjectTracker(config.model_path, config.confidence),
+        objects=ObjectTracker(config.model_path, config.confidence, config.device),
         faces=FaceDetector(),
         face_tracks=FaceTracker(),
         events=EventLog(config.log_path),
