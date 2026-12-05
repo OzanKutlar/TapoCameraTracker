@@ -54,11 +54,13 @@ def _connect(settings: PtzSettings):
     except ImportError as exc:
         raise RuntimeError('pytapo is not installed; run pip install -r requirements.txt') from exc
     try:
+        if settings.cloud_password:
+            return Tapo(settings.host, settings.user, settings.password, cloudPassword=settings.cloud_password)
         return Tapo(settings.host, settings.user, settings.password)
     except Exception as exc:
         raise RuntimeError(
-            'Could not log in to the Tapo control API. Use PTZ_USER=admin with your Tapo '
-            'cloud password and enable Third-Party Compatibility in the Tapo app.'
+            f'Tapo control API login failed as {settings.user!r}: {type(exc).__name__}: {exc}. '
+            'Run py tools/ptz_login_check.py to test each login method.'
         ) from exc
 
 

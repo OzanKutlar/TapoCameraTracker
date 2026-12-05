@@ -3,4 +3,4 @@ ultralytics>=8.1
 lap>=0.5.12
 numpy>=1.24
 python-dotenv>=1.0
-pytapo>=3.3
+pytapo>=3.4

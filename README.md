@@ -10,7 +10,7 @@ Faces are detected and tracked anonymously. No identity recognition is performed
 
 ## Setup
 1. Video: in the Tapo app open Camera Settings > Advanced Settings > Camera Account and create an RTSP username and password.
-2. Pan/tilt: the control API needs user `admin` with your **Tapo cloud account password**. On newer firmware also enable Me > Tapo Lab > Third-Party Compatibility.
+2. Pan/tilt: by default the control API uses the same camera account. Newer firmware also needs your TP-Link ID password in `PTZ_CLOUD_PASSWORD`. Enable Me > Tapo Lab > Third-Party Compatibility in the Tapo app. If login fails, run `py tools/ptz_login_check.py` to test each method once.
 3. Install dependencies:
    ```bash
    pip install -r requirements.txt
@@ -40,7 +40,8 @@ New sightings are appended to `logs/events.csv` (timestamp, label, track_id).
 | RECONNECT_ATTEMPTS | 5 | Bounded RTSP reconnect attempts |
 | EVENT_LOG | logs/events.csv | Sightings log path |
 | PTZ_ENABLED | true | Follow targets with pan/tilt |
-| PTZ_USER / PTZ_PASSWORD | admin / (required) | Tapo control API login (cloud password) |
+| PTZ_USER / PTZ_PASSWORD | TAPO_USER / TAPO_PASSWORD | Control API login (try admin + TP-Link password if the camera account fails) |
+| PTZ_CLOUD_PASSWORD | (empty) | TP-Link ID password, passed to pytapo as cloudPassword |
 | PTZ_DEAD_ZONE | 0.2 | Allowed off-centre drift before moving |
 | PTZ_GAIN | 25 | Step size per half-frame offset |
 | PTZ_COOLDOWN | 1.2 | Seconds between moves |

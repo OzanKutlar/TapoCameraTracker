@@ -19,6 +19,7 @@ class PtzSettings:
     host: str
     user: str
     password: str
+    cloud_password: str
     dead_zone: float
     gain: float
     cooldown: float
@@ -96,16 +97,18 @@ def _read_inference_size() -> int:
 
 
 def load_ptz_settings(host: str) -> PtzSettings:
-    '''Read pan/tilt settings from the environment.'''
+    '''Read pan/tilt settings. Defaults to the RTSP camera account.'''
     enabled = _read_bool('PTZ_ENABLED', True)
-    password = os.getenv('PTZ_PASSWORD', '')
-    if enabled and not password:
-        raise ValueError('PTZ_PASSWORD (your Tapo cloud account password) is required when PTZ_ENABLED=true')
+    user = os.getenv('PTZ_USER', '').strip() or os.getenv('TAPO_USER', '')
+    password = os.getenv('PTZ_PASSWORD', '') or os.getenv('TAPO_PASSWORD', '')
+    if enabled and (not user or not password):
+        raise ValueError('PTZ needs a user and password (PTZ_USER/PTZ_PASSWORD or TAPO_USER/TAPO_PASSWORD)')
     return PtzSettings(
         enabled=enabled,
         host=host,
-        user=os.getenv('PTZ_USER', 'admin').strip() or 'admin',
+        user=user,
         password=password,
+        cloud_password=os.getenv('PTZ_CLOUD_PASSWORD', ''),
         dead_zone=_read_number('PTZ_DEAD_ZONE', '0.2', 0.05, 0.9),
         gain=_read_number('PTZ_GAIN', '25', 1, 90),
         cooldown=_read_number('PTZ_COOLDOWN', '1.2', 0.2, 10),

@@ -30,6 +30,18 @@ class Pipeline:
     ptz: Optional[PtzController]
 
 
+def _start_ptz(config: AppConfig) -> Optional[PtzController]:
+    '''Start PTZ if enabled; on login failure keep tracking without camera movement.'''
+    if not config.ptz.enabled:
+        return None
+    try:
+        return PtzController(config.ptz)
+    except RuntimeError as exc:
+        LOG.error('%s', exc)
+        LOG.warning('Continuing without camera movement')
+        return None
+
+
 def build_pipeline(config: AppConfig) -> Pipeline:
     '''Create all detectors, trackers and the optional PTZ controller.'''
     return Pipeline(
@@ -37,7 +49,7 @@ def build_pipeline(config: AppConfig) -> Pipeline:
         faces=FaceDetector(),
         face_tracks=FaceTracker(),
         events=EventLog(config.log_path),
-        ptz=PtzController(config.ptz) if config.ptz.enabled else None,
+        ptz=_start_ptz(config),
     )
 
 
