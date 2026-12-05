@@ -63,17 +63,20 @@ class Detection:
 class ObjectTracker:
     '''Detects and tracks people, cats and dogs with YOLOv8 + ByteTrack.'''
 
-    def __init__(self, model_path: str, confidence: float, device: str = 'auto') -> None:
+    def __init__(self, model_path: str, confidence: float, device: str = 'auto', inference_size: int = 640) -> None:
         if not model_path:
             raise ValueError('model_path must not be empty')
         if not 0.0 < confidence < 1.0:
             raise ValueError('confidence must be between 0 and 1')
+        if inference_size < 32 or inference_size % 32 != 0:
+            raise ValueError('inference_size must be a positive multiple of 32')
         try:
             self._model = YOLO(model_path)
         except Exception as exc:
             raise RuntimeError(f'Failed to load YOLO model {model_path!r}') from exc
         self._confidence = confidence
         self._device = select_device(device)
+        self._imgsz = inference_size
         LOG.info('Using device %s', self._device)
 
     def track(self, frame: np.ndarray) -> List[Detection]:
@@ -87,6 +90,8 @@ class ObjectTracker:
             classes=list(COCO_LABELS),
             tracker='bytetrack.yaml',
             device=self._device,
+            imgsz=self._imgsz,
+            half=self._device.startswith('cuda'),
             verbose=False,
         )
         return _to_detections(results[0]) if results else []

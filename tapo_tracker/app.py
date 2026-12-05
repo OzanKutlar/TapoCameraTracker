@@ -1,6 +1,7 @@
 '''Main processing loop.'''
 import logging
 from dataclasses import dataclass
+from typing import Optional
 
 import cv2
 import numpy as np
@@ -10,10 +11,12 @@ from .config import AppConfig
 from .detectors import FaceDetector, ObjectTracker
 from .events import EventLog
 from .face_tracker import FaceTracker
+from .ptz import PtzController
 from .renderer import render
 
 LOG = logging.getLogger(__name__)
 WINDOW_NAME = 'Tapo Tracker (press q to quit)'
+FRAME_TIMEOUT_SECONDS = 2.0
 
 
 @dataclass
@@ -24,21 +27,25 @@ class Pipeline:
     faces: FaceDetector
     face_tracks: FaceTracker
     events: EventLog
+    ptz: Optional[PtzController]
 
 
 def build_pipeline(config: AppConfig) -> Pipeline:
-    '''Create all detectors and trackers.'''
+    '''Create all detectors, trackers and the optional PTZ controller.'''
     return Pipeline(
-        objects=ObjectTracker(config.model_path, config.confidence, config.device),
+        objects=ObjectTracker(config.model_path, config.confidence, config.device, config.inference_size),
         faces=FaceDetector(),
         face_tracks=FaceTracker(),
         events=EventLog(config.log_path),
+        ptz=PtzController(config.ptz) if config.ptz.enabled else None,
     )
 
 
 def process_frame(frame: np.ndarray, pipeline: Pipeline, show_window: bool) -> bool:
-    '''Run detection and tracking on one frame. Returns False when the user quits.'''
+    '''Run detection, PTZ and tracking on one frame. Returns False when the user quits.'''
     detections = pipeline.objects.track(frame)
+    if pipeline.ptz is not None:
+        pipeline.ptz.update(detections, frame.shape)
     person_boxes = [d.box for d in detections if d.label == 'person']
     faces = pipeline.face_tracks.update(pipeline.faces.detect(frame, person_boxes))
     for det in detections:
@@ -55,12 +62,14 @@ def run(config: AppConfig) -> None:
     '''Connect to the camera and process frames until quit or MAX_FRAMES.'''
     pipeline = build_pipeline(config)
     try:
-        with CameraStream(config.rtsp_url, config.reconnect_attempts) as camera:
+        with CameraStream(config.rtsp_url, config.reconnect_attempts, config.rtsp_transport) as camera:
             for _ in range(config.max_frames):
-                frame = camera.read()
+                frame = camera.read(timeout=FRAME_TIMEOUT_SECONDS)
                 if frame is not None and not process_frame(frame, pipeline, config.show_window):
                     LOG.info('Quit requested')
                     break
     finally:
+        if pipeline.ptz is not None:
+            pipeline.ptz.close()
         if config.show_window:
             cv2.destroyAllWindows()

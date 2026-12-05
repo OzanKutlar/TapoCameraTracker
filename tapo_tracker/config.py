@@ -1,9 +1,29 @@
 '''Configuration loading for the Tapo camera tracker.'''
 import os
 from dataclasses import dataclass
+from typing import Tuple
 from urllib.parse import quote
 
 VALID_STREAMS = ('stream1', 'stream2')
+VALID_TRANSPORTS = ('tcp', 'udp')
+VALID_DEVICES = ('auto', 'cpu', 'cuda')
+TRUE_VALUES = ('1', 'true', 'yes', 'on')
+FALSE_VALUES = ('0', 'false', 'no', 'off')
+
+
+@dataclass(frozen=True)
+class PtzSettings:
+    '''Pan/tilt settings. Uses the Tapo control API, not RTSP.'''
+
+    enabled: bool
+    host: str
+    user: str
+    password: str
+    dead_zone: float
+    gain: float
+    cooldown: float
+    invert_x: bool
+    invert_y: bool
 
 
 @dataclass(frozen=True)
@@ -11,13 +31,16 @@ class AppConfig:
     '''Immutable runtime configuration.'''
 
     rtsp_url: str
+    rtsp_transport: str
     model_path: str
     device: str
+    inference_size: int
     confidence: float
     max_frames: int
     reconnect_attempts: int
     show_window: bool
     log_path: str
+    ptz: PtzSettings
 
 
 def build_rtsp_url(host: str, user: str, password: str, stream: str) -> str:
@@ -43,21 +66,73 @@ def _read_number(name: str, default: str, low: float, high: float) -> float:
     return value
 
 
+def _read_bool(name: str, default: bool) -> bool:
+    '''Read a true/false environment variable.'''
+    raw = os.getenv(name)
+    if raw is None or raw.strip() == '':
+        return default
+    value = raw.strip().lower()
+    if value in TRUE_VALUES:
+        return True
+    if value in FALSE_VALUES:
+        return False
+    raise ValueError(f'{name} must be true or false, got {raw!r}')
+
+
+def _read_choice(name: str, default: str, choices: Tuple[str, ...]) -> str:
+    '''Read an environment variable restricted to a fixed set of values.'''
+    value = os.getenv(name, default).strip().lower()
+    if value not in choices:
+        raise ValueError(f'{name} must be one of {choices}, got {value!r}')
+    return value
+
+
+def _read_inference_size() -> int:
+    '''Read the YOLO input size; must be a multiple of 32.'''
+    size = int(_read_number('INFERENCE_SIZE', '480', 160, 1280))
+    if size % 32 != 0:
+        raise ValueError('INFERENCE_SIZE must be a multiple of 32')
+    return size
+
+
+def load_ptz_settings(host: str) -> PtzSettings:
+    '''Read pan/tilt settings from the environment.'''
+    enabled = _read_bool('PTZ_ENABLED', True)
+    password = os.getenv('PTZ_PASSWORD', '')
+    if enabled and not password:
+        raise ValueError('PTZ_PASSWORD (your Tapo cloud account password) is required when PTZ_ENABLED=true')
+    return PtzSettings(
+        enabled=enabled,
+        host=host,
+        user=os.getenv('PTZ_USER', 'admin').strip() or 'admin',
+        password=password,
+        dead_zone=_read_number('PTZ_DEAD_ZONE', '0.2', 0.05, 0.9),
+        gain=_read_number('PTZ_GAIN', '25', 1, 90),
+        cooldown=_read_number('PTZ_COOLDOWN', '1.2', 0.2, 10),
+        invert_x=_read_bool('PTZ_INVERT_X', False),
+        invert_y=_read_bool('PTZ_INVERT_Y', False),
+    )
+
+
 def load_config(show_window: bool) -> AppConfig:
     '''Read configuration from environment variables (and a .env file).'''
+    host = os.getenv('TAPO_HOST', '').strip()
     rtsp_url = build_rtsp_url(
-        os.getenv('TAPO_HOST', '').strip(),
+        host,
         os.getenv('TAPO_USER', ''),
         os.getenv('TAPO_PASSWORD', ''),
         os.getenv('TAPO_STREAM', 'stream2').strip(),
     )
     return AppConfig(
         rtsp_url=rtsp_url,
+        rtsp_transport=_read_choice('RTSP_TRANSPORT', 'tcp', VALID_TRANSPORTS),
         model_path=os.getenv('YOLO_MODEL', 'yolov8n.pt'),
-        device=os.getenv('YOLO_DEVICE', 'auto').strip().lower(),
+        device=_read_choice('YOLO_DEVICE', 'auto', VALID_DEVICES),
+        inference_size=_read_inference_size(),
         confidence=_read_number('DETECTION_CONFIDENCE', '0.45', 0.05, 0.95),
         max_frames=int(_read_number('MAX_FRAMES', '10000000', 1, 1e9)),
         reconnect_attempts=int(_read_number('RECONNECT_ATTEMPTS', '5', 1, 50)),
         show_window=show_window,
         log_path=os.getenv('EVENT_LOG', 'logs/events.csv'),
+        ptz=load_ptz_settings(host),
     )

@@ -1,19 +1,21 @@
 # TapoCameraTracker
-A small Python app that connects to a local Tapo camera to track faces, people, cats and dogs.
+A small Python app that connects to a local Tapo camera to track faces, people, cats and dogs, and pans/tilts the camera to follow them.
 
 ## Models (open source)
 - **YOLOv8n + ByteTrack** (Ultralytics) for people, cats and dogs, with persistent track IDs
 - **OpenCV Haar cascade** for faces (searched inside person boxes), with an IoU tracker for face IDs
+- **pytapo** for pan/tilt control
 
 Faces are detected and tracked anonymously. No identity recognition is performed.
 
 ## Setup
-1. In the Tapo app: Camera Settings > Advanced Settings > Camera Account. Create an RTSP username and password.
-2. Install dependencies:
+1. Video: in the Tapo app open Camera Settings > Advanced Settings > Camera Account and create an RTSP username and password.
+2. Pan/tilt: the control API needs user `admin` with your **Tapo cloud account password**. On newer firmware also enable Me > Tapo Lab > Third-Party Compatibility.
+3. Install dependencies:
    ```bash
    pip install -r requirements.txt
    ```
-3. Copy `.env.example` to `.env` and fill in `TAPO_HOST`, `TAPO_USER` and `TAPO_PASSWORD`.
+4. Copy `.env.example` to `.env` and fill it in.
 
 ## Run
 ```bash
@@ -27,10 +29,24 @@ New sightings are appended to `logs/events.csv` (timestamp, label, track_id).
 | Variable | Default | Description |
 |---|---|---|
 | TAPO_HOST | (required) | Camera IP address |
-| TAPO_USER / TAPO_PASSWORD | (required) | Camera account credentials |
-| TAPO_STREAM | stream2 | stream1 = HD, stream2 = SD |
+| TAPO_USER / TAPO_PASSWORD | (required) | RTSP camera account |
+| TAPO_STREAM | stream2 | stream1 = HD, stream2 = SD (lower latency) |
+| RTSP_TRANSPORT | tcp | tcp = reliable, udp = lowest latency |
 | YOLO_MODEL | yolov8n.pt | Any Ultralytics detection model |
+| YOLO_DEVICE | auto | auto, cpu or cuda |
+| INFERENCE_SIZE | 480 | YOLO input size (multiple of 32; smaller = faster) |
 | DETECTION_CONFIDENCE | 0.45 | Minimum detection confidence |
 | MAX_FRAMES | 10000000 | Upper bound on processed frames |
 | RECONNECT_ATTEMPTS | 5 | Bounded RTSP reconnect attempts |
 | EVENT_LOG | logs/events.csv | Sightings log path |
+| PTZ_ENABLED | true | Follow targets with pan/tilt |
+| PTZ_USER / PTZ_PASSWORD | admin / (required) | Tapo control API login (cloud password) |
+| PTZ_DEAD_ZONE | 0.2 | Allowed off-centre drift before moving |
+| PTZ_GAIN | 25 | Step size per half-frame offset |
+| PTZ_COOLDOWN | 1.2 | Seconds between moves |
+| PTZ_INVERT_X / PTZ_INVERT_Y | false | Flip if the camera moves the wrong way |
+
+## Tuning
+- Camera overshoots: lower `PTZ_GAIN`.
+- Camera hunts back and forth: raise `PTZ_DEAD_ZONE` or `PTZ_COOLDOWN`.
+- Still laggy: use `TAPO_STREAM=stream2`, lower `INFERENCE_SIZE` to 416 or 320, or try `RTSP_TRANSPORT=udp`.
