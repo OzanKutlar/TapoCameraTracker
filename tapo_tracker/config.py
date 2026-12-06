@@ -7,15 +7,18 @@ from urllib.parse import quote
 VALID_STREAMS = ('stream1', 'stream2')
 VALID_TRANSPORTS = ('tcp', 'udp')
 VALID_DEVICES = ('auto', 'cpu', 'cuda')
+VALID_PTZ_PROTOCOLS = ('onvif', 'pytapo')
 TRUE_VALUES = ('1', 'true', 'yes', 'on')
 FALSE_VALUES = ('0', 'false', 'no', 'off')
 
 
 @dataclass(frozen=True)
 class PtzSettings:
-    '''Pan/tilt settings. Uses the Tapo control API, not RTSP.'''
+    '''Pan/tilt settings. Supports ONVIF (default) and pytapo.'''
 
     enabled: bool
+    protocol: str
+    onvif_port: int
     host: str
     user: str
     password: str
@@ -97,18 +100,24 @@ def _read_inference_size() -> int:
 
 
 def load_ptz_settings(host: str) -> PtzSettings:
-    '''Read pan/tilt settings. Defaults to the RTSP camera account.'''
+    '''Read pan/tilt settings. ONVIF uses TAPO_USER/TAPO_PASSWORD by default.'''
     enabled = _read_bool('PTZ_ENABLED', True)
-    user = os.getenv('PTZ_USER', '').strip() or os.getenv('TAPO_USER', '')
-    password = os.getenv('PTZ_PASSWORD', '') or os.getenv('TAPO_PASSWORD', '')
+    protocol = _read_choice('PTZ_PROTOCOL', 'onvif', VALID_PTZ_PROTOCOLS)
+    cloud_password = os.getenv('PTZ_CLOUD_PASSWORD', '')
+    default_user = os.getenv('TAPO_USER', '') if protocol == 'onvif' else 'admin'
+    default_password = os.getenv('TAPO_PASSWORD', '') if protocol == 'onvif' else (cloud_password or os.getenv('TAPO_PASSWORD', ''))
+    user = os.getenv('PTZ_USER', '').strip() or default_user
+    password = os.getenv('PTZ_PASSWORD', '') or default_password
     if enabled and (not user or not password):
-        raise ValueError('PTZ needs a user and password (PTZ_USER/PTZ_PASSWORD or TAPO_USER/TAPO_PASSWORD)')
+        raise ValueError('PTZ needs a user and password (check TAPO_USER/TAPO_PASSWORD or PTZ_USER/PTZ_PASSWORD)')
     return PtzSettings(
         enabled=enabled,
+        protocol=protocol,
+        onvif_port=int(_read_number('ONVIF_PORT', '2020', 1, 65535)),
         host=host,
         user=user,
         password=password,
-        cloud_password=os.getenv('PTZ_CLOUD_PASSWORD', ''),
+        cloud_password=cloud_password,
         dead_zone=_read_number('PTZ_DEAD_ZONE', '0.2', 0.05, 0.9),
         gain=_read_number('PTZ_GAIN', '25', 1, 90),
         cooldown=_read_number('PTZ_COOLDOWN', '1.2', 0.2, 10),

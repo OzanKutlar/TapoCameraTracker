@@ -1,71 +1,85 @@
-'''One-shot test of Tapo control API logins. Tries each method once, in order.
+'''Diagnostic check for Tapo PTZ control (ONVIF by default; --pytapo for port 443).
 
-Usage: py tools/ptz_login_check.py   (run from the project folder so .env is found)
+Usage:
+  py tools/ptz_login_check.py           # test ONVIF connection (safe, no lockout)
+  py tools/ptz_login_check.py --nudge   # also do a tiny pan right to verify movement
+  py tools/ptz_login_check.py --pytapo  # test port-443 pytapo as admin (once)
 '''
+import argparse
 import os
 import sys
-from importlib.metadata import PackageNotFoundError, version
-from typing import List, Tuple
+import threading
+from pathlib import Path
 
 from dotenv import load_dotenv
-from pytapo import Tapo
 
-Attempt = Tuple[str, str, str, str]
-LOCKOUT_HINTS = ('suspension', 'try again in', 'too many')
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 
-
-def build_attempts() -> List[Attempt]:
-    '''(label, user, password, cloud_password) combos to try, skipping incomplete ones.'''
-    cam_user = os.getenv('TAPO_USER', '')
-    cam_password = os.getenv('TAPO_PASSWORD', '')
-    cloud = os.getenv('PTZ_CLOUD_PASSWORD', '')
-    attempts = [
-        ('camera account', cam_user, cam_password, ''),
-        ('camera account + cloudPassword', cam_user, cam_password, cloud),
-        ('admin + TP-Link password', 'admin', cloud, cloud),
-    ]
-    return [a for a in attempts if a[1] and a[2] and (a[0] == 'camera account' or a[3])]
+from tapo_tracker.onvif_ptz import OnvifPtzClient
 
 
-def try_login(host: str, user: str, password: str, cloud: str) -> str:
-    '''Attempt one login and return OK or the error text (never the password).'''
+def parse_args() -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description='Test Tapo PTZ login and optional small move.')
+    parser.add_argument('--nudge', action='store_true', help='Send a small pan-right pulse after connecting')
+    parser.add_argument('--pytapo', action='store_true', help='Test port-443 pytapo login instead of ONVIF')
+    return parser.parse_args()
+
+
+def check_onvif(host: str, user: str, password: str, port: int, nudge: bool) -> int:
+    print(f'Testing ONVIF on {host}:{port} as {user!r}...')
     try:
-        tapo = Tapo(host, user, password, cloudPassword=cloud) if cloud else Tapo(host, user, password)
+        client = OnvifPtzClient(host, user, password, port=port)
+    except Exception as exc:
+        print(f'ONVIF FAILED: {exc}')
+        return 1
+    try:
+        print('ONVIF OK! Camera accepted the camera account and returned a PTZ profile.')
+        if nudge:
+            print('Sending a small pan-right nudge...')
+            client.move(10, 0, threading.Event())
+            print('Nudge command accepted.')
+    except Exception as exc:
+        print(f'ONVIF move FAILED: {exc}')
+        return 1
+    finally:
+        client.close()
+    return 0
+
+
+def check_pytapo(host: str, cloud_password: str) -> int:
+    if not cloud_password:
+        print('Set PTZ_CLOUD_PASSWORD in .env (in single quotes) to test pytapo.')
+        return 1
+    from pytapo import Tapo
+    print(f'Testing pytapo on {host}:443 as "admin" (1 attempt only)...')
+    try:
+        tapo = Tapo(host, 'admin', cloud_password, cloudPassword=cloud_password)
         tapo.getBasicInfo()
     except Exception as exc:
-        return f'FAILED: {type(exc).__name__}: {exc}'
-    return 'OK'
-
-
-def pytapo_version() -> str:
-    try:
-        return version('pytapo')
-    except PackageNotFoundError:
-        return 'unknown'
+        print(f'pytapo FAILED: {type(exc).__name__}: {exc}')
+        return 1
+    print('pytapo OK! Use PTZ_PROTOCOL=pytapo with PTZ_CLOUD_PASSWORD.')
+    return 0
 
 
 def main() -> int:
     load_dotenv()
+    args = parse_args()
     host = os.getenv('TAPO_HOST', '').strip()
     if not host:
         print('TAPO_HOST is not set in .env')
         return 1
-    print(f'pytapo {pytapo_version()}, camera {host}')
-    attempts = build_attempts()
-    if not attempts:
-        print('No credentials found. Set TAPO_USER/TAPO_PASSWORD and optionally PTZ_CLOUD_PASSWORD.')
+    if args.pytapo:
+        return check_pytapo(host, os.getenv('PTZ_CLOUD_PASSWORD', ''))
+    user = os.getenv('TAPO_USER', '').strip()
+    password = os.getenv('TAPO_PASSWORD', '')
+    port = int(os.getenv('ONVIF_PORT', '2020'))
+    if not user or not password:
+        print('TAPO_USER and TAPO_PASSWORD must be set in .env')
         return 1
-    for label, user, password, cloud in attempts:
-        result = try_login(host, user, password, cloud)
-        print(f'[{label}] user={user!r}: {result}')
-        if result == 'OK':
-            print('This method works. Use the same user/password (and PTZ_CLOUD_PASSWORD if it was used).')
-            return 0
-        if any(hint in result.lower() for hint in LOCKOUT_HINTS):
-            print('The camera is temporarily blocking logins. Wait about 30 minutes before trying again.')
-            return 1
-    print('No login method worked. Paste the FAILED lines above into the chat.')
-    return 1
+    return check_onvif(host, user, password, port, args.nudge)
 
 
 if __name__ == '__main__':
