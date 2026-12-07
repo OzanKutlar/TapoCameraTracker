@@ -99,17 +99,23 @@ def _read_inference_size() -> int:
     return size
 
 
+def _resolve_ptz_credentials(protocol: str, cloud_password: str) -> Tuple[str, str]:
+    '''ONVIF always uses the camera account; pytapo defaults to admin + cloud password.'''
+    if protocol == 'onvif':
+        return os.getenv('TAPO_USER', '').strip(), os.getenv('TAPO_PASSWORD', '')
+    user = os.getenv('PTZ_USER', '').strip() or 'admin'
+    password = os.getenv('PTZ_PASSWORD', '') or cloud_password or os.getenv('TAPO_PASSWORD', '')
+    return user, password
+
+
 def load_ptz_settings(host: str) -> PtzSettings:
-    '''Read pan/tilt settings. ONVIF uses TAPO_USER/TAPO_PASSWORD by default.'''
+    '''Read pan/tilt settings. ONVIF uses TAPO_USER/TAPO_PASSWORD; pytapo uses admin + cloud password.'''
     enabled = _read_bool('PTZ_ENABLED', True)
     protocol = _read_choice('PTZ_PROTOCOL', 'onvif', VALID_PTZ_PROTOCOLS)
     cloud_password = os.getenv('PTZ_CLOUD_PASSWORD', '')
-    default_user = os.getenv('TAPO_USER', '') if protocol == 'onvif' else 'admin'
-    default_password = os.getenv('TAPO_PASSWORD', '') if protocol == 'onvif' else (cloud_password or os.getenv('TAPO_PASSWORD', ''))
-    user = os.getenv('PTZ_USER', '').strip() or default_user
-    password = os.getenv('PTZ_PASSWORD', '') or default_password
+    user, password = _resolve_ptz_credentials(protocol, cloud_password)
     if enabled and (not user or not password):
-        raise ValueError('PTZ needs a user and password (check TAPO_USER/TAPO_PASSWORD or PTZ_USER/PTZ_PASSWORD)')
+        raise ValueError('PTZ needs credentials (TAPO_USER/TAPO_PASSWORD for onvif, or PTZ_CLOUD_PASSWORD for pytapo)')
     return PtzSettings(
         enabled=enabled,
         protocol=protocol,

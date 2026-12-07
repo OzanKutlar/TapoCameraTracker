@@ -48,19 +48,27 @@ def check_onvif(host: str, user: str, password: str, port: int, nudge: bool) -> 
     return 0
 
 
-def check_pytapo(host: str, cloud_password: str) -> int:
+def check_pytapo(host: str, cloud_password: str, nudge: bool) -> int:
     if not cloud_password:
         print('Set PTZ_CLOUD_PASSWORD in .env (in single quotes) to test pytapo.')
         return 1
     from pytapo import Tapo
     print(f'Testing pytapo on {host}:443 as "admin" (1 attempt only)...')
+    tapo = None
     try:
         tapo = Tapo(host, 'admin', cloud_password, cloudPassword=cloud_password)
         tapo.getBasicInfo()
+        print('pytapo OK! Use PTZ_PROTOCOL=pytapo with PTZ_CLOUD_PASSWORD.')
+        if nudge:
+            print('Sending a small pan-right nudge...')
+            tapo.moveMotor(10, 0)
+            print('Nudge command accepted.')
     except Exception as exc:
         print(f'pytapo FAILED: {type(exc).__name__}: {exc}')
         return 1
-    print('pytapo OK! Use PTZ_PROTOCOL=pytapo with PTZ_CLOUD_PASSWORD.')
+    finally:
+        if tapo is not None:
+            tapo.close()
     return 0
 
 
@@ -72,7 +80,7 @@ def main() -> int:
         print('TAPO_HOST is not set in .env')
         return 1
     if args.pytapo:
-        return check_pytapo(host, os.getenv('PTZ_CLOUD_PASSWORD', ''))
+        return check_pytapo(host, os.getenv('PTZ_CLOUD_PASSWORD', ''), args.nudge)
     user = os.getenv('TAPO_USER', '').strip()
     password = os.getenv('TAPO_PASSWORD', '')
     port = int(os.getenv('ONVIF_PORT', '2020'))

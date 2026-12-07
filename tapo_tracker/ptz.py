@@ -14,6 +14,8 @@ TARGET_PRIORITY = ('person', 'cat', 'dog')
 MAX_COMMANDS = 10 ** 9
 QUEUE_POLL_SECONDS = 0.5
 JOIN_TIMEOUT_SECONDS = 5.0
+MAX_PAN_STEP = 360
+MAX_TILT_STEP = 45
 
 
 def _area(detection: Detection) -> int:
@@ -34,6 +36,10 @@ def choose_target(detections: Sequence[Detection], locked_id: Optional[int]) -> 
     return None
 
 
+def _clamp(value: int, limit: int) -> int:
+    return max(-limit, min(limit, value))
+
+
 def compute_move(box: Box, frame_shape: Tuple[int, ...], settings: PtzSettings) -> Optional[Tuple[int, int]]:
     '''Return a (pan, tilt) step proportional to the off-centre offset, or None.'''
     height, width = frame_shape[0], frame_shape[1]
@@ -43,8 +49,8 @@ def compute_move(box: Box, frame_shape: Tuple[int, ...], settings: PtzSettings) 
     off_y = ((box[1] + box[3]) / 2 - height / 2) / (height / 2)
     pan = round(off_x * settings.gain) if abs(off_x) >= settings.dead_zone else 0
     tilt = round(-off_y * settings.gain) if abs(off_y) >= settings.dead_zone else 0
-    pan = -pan if settings.invert_x else pan
-    tilt = -tilt if settings.invert_y else tilt
+    pan = _clamp(-pan if settings.invert_x else pan, MAX_PAN_STEP)
+    tilt = _clamp(-tilt if settings.invert_y else tilt, MAX_TILT_STEP)
     return (pan, tilt) if pan or tilt else None
 
 
@@ -72,7 +78,10 @@ class _PytapoClient:
             self._tapo.moveMotor(pan, tilt)
 
     def close(self) -> None:
-        return None
+        try:
+            self._tapo.close()
+        except Exception as exc:
+            LOG.debug('pytapo close failed: %s', exc)
 
 
 def _connect(settings: PtzSettings):
