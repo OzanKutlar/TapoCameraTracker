@@ -6,13 +6,31 @@ import sys
 from dotenv import load_dotenv
 
 from tapo_tracker.app import run
-from tapo_tracker.config import load_config
+from tapo_tracker.config import load_config, load_notification_settings
+from tapo_tracker.notifier import DEFAULT_TITLE, send_desktop_notification
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description='Track pets (cats, dogs, birds) on a Tapo camera.')
-    parser.add_argument('--headless', action='store_true', help='Run without a preview window')
+    parser = argparse.ArgumentParser(
+        description='Position a Tapo camera, monitor in the background, and receive alerts when your cat enters range.'
+    )
+    parser.add_argument('--headless', action='store_true', help='Start directly in background mode without a preview window')
+    parser.add_argument('--test-notify', action='store_true', help='Send a test desktop notification and exit')
     return parser.parse_args()
+
+
+def _run_test_notification() -> int:
+    settings = load_notification_settings()
+    ok = send_desktop_notification(
+        DEFAULT_TITLE,
+        'Test alert: notifications are working for Tapo Pet Tracker!',
+        sound=settings.sound,
+    )
+    if not ok:
+        logging.error('Test notification failed; see warning/error details above')
+        return 1
+    logging.info('Test notification sent')
+    return 0
 
 
 def main() -> int:
@@ -20,6 +38,8 @@ def main() -> int:
     load_dotenv()
     args = parse_args()
     try:
+        if args.test_notify:
+            return _run_test_notification()
         run(load_config(show_window=not args.headless))
     except (ValueError, ConnectionError, RuntimeError) as exc:
         logging.error('%s', exc)

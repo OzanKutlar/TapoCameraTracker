@@ -16,9 +16,23 @@ A small Python app that connects to a local Tapo camera to detect and track pets
 
 ## Run
 ```bash
-python main.py             # with preview window (p=pause PTZ, q=quit)
-python main.py --headless  # no window, logging only
+python main.py               # preview window with keyboard camera controls
+python main.py --headless    # start directly in background monitoring mode
+python main.py --test-notify # send a test desktop notification and exit
 ```
+
+### Controls
+| Key | Action |
+|---|---|
+| `W` / `A` / `S` / `D` or Arrow keys | Pan / tilt the camera manually |
+| `[` / `]` (or `-` / `+`) | Decrease / increase manual camera step size |
+| `h` (or window `X` button) | Close preview window while keeping monitoring & alerts running |
+| `p` | Toggle PTZ auto-follow on/off |
+| `o` | Toggle showing all detected objects vs. pets only |
+| `n` | Mute / unmute desktop notifications |
+| `q` | Quit the application |
+
+While running in the background (with the preview window closed), press `v` in the Windows terminal to reopen the preview window, `n` to mute/unmute alerts, or `q` / `Ctrl+C` to quit.
 
 New sightings are appended to `logs/events.csv` (timestamp, label, track_id).
 
@@ -37,7 +51,9 @@ New sightings are appended to `logs/events.csv` (timestamp, label, track_id).
 | MAX_FRAMES | 10000000 | Upper bound on processed frames |
 | RECONNECT_ATTEMPTS | 5 | Bounded RTSP reconnect attempts |
 | EVENT_LOG | logs/events.csv | Sightings log path |
-| PTZ_ENABLED | true | Follow pets with pan/tilt |
+| PTZ_ENABLED | true | Enable camera pan/tilt control |
+| PTZ_AUTO_FOLLOW | false | Automatically follow pets (`false` keeps manual keyboard aim; toggle with `p`) |
+| PTZ_MANUAL_STEP | 15 | Step size per keyboard pan/tilt press (5-60) |
 | PTZ_PROTOCOL | pytapo | `pytapo` (quiet native steps) or `onvif` (port 2020) |
 | ONVIF_PORT | 2020 | Tapo ONVIF port |
 | PTZ_CONTINUOUS | false | Smooth ONVIF velocity vs discrete steps |
@@ -47,3 +63,9 @@ New sightings are appended to `logs/events.csv` (timestamp, label, track_id).
 | PTZ_COOLDOWN | 0.35 | Settle seconds after each step |
 | PTZ_LEAD_SECONDS | 0.25 | Velocity lookahead to compensate for RTSP delay |
 | PTZ_INVERT_X / PTZ_INVERT_Y | false | Flip if the camera moves the wrong way |
+| NOTIFY_ENABLED | true | Send native desktop notifications when a target pet enters range |
+| NOTIFY_CLASSES | cat | Comma-separated pet classes that trigger alerts (`cat`, `dog`, `bird`) |
+| NOTIFY_COOLDOWN | 60 | Minimum seconds between desktop notifications |
+| NOTIFY_ABSENCE_SECONDS | 15 | Seconds target must be out of view before re-arming entry alerts |
+| NOTIFY_CONFIRM_FRAMES | 2 | Consecutive frames required before sending an alert |
+| NOTIFY_SOUND | true | Play notification sound with desktop alerts |

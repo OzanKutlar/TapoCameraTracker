@@ -15,6 +15,7 @@ MAX_COMMANDS = 10 ** 9
 QUEUE_POLL_SECONDS = 0.15
 JOIN_TIMEOUT_SECONDS = 5.0
 MIN_MOTOR_STEP = 5
+MAX_MANUAL_STEP = 60
 MAX_PAN_STEP = 360
 MAX_TILT_STEP = 45
 MAX_TARGET_SPEED = 2.0
@@ -73,6 +74,25 @@ def compute_step(off_x: float, off_y: float, settings: PtzSettings) -> Optional[
     raw_tilt = round(-off_y * settings.gain) if abs(off_y) >= settings.dead_zone else 0
     pan = _snap_step(-raw_pan if settings.invert_x else raw_pan, MAX_PAN_STEP)
     tilt = _snap_step(-raw_tilt if settings.invert_y else raw_tilt, MAX_TILT_STEP)
+    return (pan, tilt) if pan or tilt else None
+
+
+def compute_manual_step(
+    pan_dir: int,
+    tilt_dir: int,
+    step_size: int,
+    settings: PtzSettings,
+) -> Optional[Tuple[int, int]]:
+    '''Compute a clamped manual (pan, tilt) step from direction flags in {-1, 0, 1}.'''
+    if pan_dir not in (-1, 0, 1) or tilt_dir not in (-1, 0, 1):
+        raise ValueError('pan_dir and tilt_dir must be -1, 0, or 1')
+    if pan_dir == 0 and tilt_dir == 0:
+        return None
+    clamped = max(MIN_MOTOR_STEP, min(MAX_MANUAL_STEP, step_size))
+    raw_pan = pan_dir * clamped
+    raw_tilt = tilt_dir * clamped
+    pan = _clamp_int(-raw_pan if settings.invert_x else raw_pan, MAX_PAN_STEP)
+    tilt = _clamp_int(-raw_tilt if settings.invert_y else raw_tilt, MAX_TILT_STEP)
     return (pan, tilt) if pan or tilt else None
 
 
@@ -205,6 +225,9 @@ class PtzController:
         self._commands: queue.Queue = queue.Queue(maxsize=1)
         self._stop = threading.Event()
         self._paused = threading.Event()
+        if not settings.auto_follow:
+            self._paused.set()
+        self._manual_step = max(MIN_MOTOR_STEP, min(MAX_MANUAL_STEP, settings.manual_step))
         self._busy = threading.Event()
         self._state_lock = threading.Lock()
         self._move_done_at = 0.0
@@ -217,28 +240,57 @@ class PtzController:
         self._worker_last_vel_at = 0.0
         self._thread = threading.Thread(target=self._worker, name='ptz', daemon=True)
         self._thread.start()
-        mode = 'continuous' if self._continuous else 'step'
-        LOG.info('PTZ auto-follow enabled (%s, %s)', settings.protocol, mode)
+        mode = 'auto-follow' if settings.auto_follow else 'manual'
+        LOG.info('PTZ ready (%s, %s, step=%d)', settings.protocol, mode, self._manual_step)
 
     @property
     def dead_zone(self) -> float:
         return self._settings.dead_zone
 
     @property
+    def auto_follow_active(self) -> bool:
+        return not self._paused.is_set()
+
+    @property
     def status_label(self) -> str:
-        state = 'PAUSED' if self._paused.is_set() else 'ON'
+        if self._paused.is_set():
+            return f'PTZ: MANUAL ({self._manual_step})'
         mode = 'cont' if self._continuous else 'step'
-        return f'PTZ: {self._settings.protocol}/{mode} [{state}]'
+        return f'PTZ: AUTO {self._settings.protocol}/{mode}'
+
+    def adjust_manual_step(self, delta: int) -> int:
+        '''Adjust the manual keyboard movement step size.'''
+        self._manual_step = max(MIN_MOTOR_STEP, min(MAX_MANUAL_STEP, self._manual_step + delta))
+        LOG.info('PTZ manual step set to %d', self._manual_step)
+        return self._manual_step
+
+    def manual_move(self, pan_dir: int, tilt_dir: int) -> bool:
+        '''Move the camera manually by one step (pan_dir/tilt_dir in {-1, 0, 1}).'''
+        move = compute_manual_step(pan_dir, tilt_dir, self._manual_step, self._settings)
+        if move is None:
+            return False
+        if not self._paused.is_set():
+            self._paused.set()
+            self._cmd_vel = (0.0, 0.0)
+            LOG.info('Manual move requested; switched PTZ to manual mode')
+        if self._busy.is_set():
+            return False
+        self._busy.set()
+        if not _offer_latest(self._commands, ('step', float(move[0]), float(move[1]))):
+            self._busy.clear()
+            return False
+        LOG.debug('Manual PTZ step pan=%d tilt=%d', move[0], move[1])
+        return True
 
     def toggle(self) -> None:
-        '''Pause or resume camera movement without disconnecting.'''
+        '''Toggle auto-follow on or off without disconnecting.'''
         if self._paused.is_set():
             self._paused.clear()
-            LOG.info('PTZ resumed')
+            LOG.info('PTZ auto-follow enabled')
         else:
             self._paused.set()
             self._request_stop()
-            LOG.info('PTZ paused')
+            LOG.info('PTZ switched to manual mode')
 
     def update(self, detections: Sequence[Detection], frame_shape: Tuple[int, ...]) -> Optional[Box]:
         '''Track the target pet, queue movement, and return its bounding box.'''
@@ -318,6 +370,9 @@ class PtzController:
                 self._client.stop()
                 self._worker_moving = False
         elif kind == 'step':
+            if self._worker_moving:
+                self._client.stop()
+                self._worker_moving = False
             self._run_step(int(a), int(b))
 
     def _run_vel(self, vx: float, vy: float) -> None:

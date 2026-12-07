@@ -15,9 +15,11 @@ FALSE_VALUES = ('0', 'false', 'no', 'off')
 
 @dataclass(frozen=True)
 class PtzSettings:
-    '''Pan/tilt settings. Supports ONVIF (default) and pytapo.'''
+    '''Pan/tilt settings. Supports pytapo (default) and ONVIF.'''
 
     enabled: bool
+    auto_follow: bool
+    manual_step: int
     protocol: str
     continuous: bool
     onvif_port: int
@@ -31,6 +33,18 @@ class PtzSettings:
     lead_seconds: float
     invert_x: bool
     invert_y: bool
+
+
+@dataclass(frozen=True)
+class NotificationSettings:
+    '''Desktop notification settings for pet entry alerts.'''
+
+    enabled: bool
+    classes: Tuple[str, ...]
+    cooldown: float
+    absence_seconds: float
+    confirm_frames: int
+    sound: bool
 
 
 @dataclass(frozen=True)
@@ -49,6 +63,7 @@ class AppConfig:
     show_window: bool
     log_path: str
     ptz: PtzSettings
+    notifications: NotificationSettings
 
 
 def build_rtsp_url(host: str, user: str, password: str, stream: str) -> str:
@@ -130,6 +145,35 @@ def _resolve_ptz_credentials(protocol: str, cloud_password: str) -> Tuple[str, s
     return user, password
 
 
+def _read_notify_classes() -> Tuple[str, ...]:
+    '''Read comma-separated pet class names that trigger desktop alerts.'''
+    raw = os.getenv('NOTIFY_CLASSES', 'cat')
+    names = []
+    for part in raw.split(','):
+        name = part.strip().lower()
+        if not name:
+            continue
+        if name not in PET_CLASS_IDS:
+            raise ValueError(f'Unknown notify class {name!r}; allowed: {tuple(PET_CLASS_IDS)}')
+        if name not in names:
+            names.append(name)
+    if not names:
+        raise ValueError('NOTIFY_CLASSES must contain at least one pet class')
+    return tuple(names)
+
+
+def load_notification_settings() -> NotificationSettings:
+    '''Read desktop alert settings from environment variables.'''
+    return NotificationSettings(
+        enabled=_read_bool('NOTIFY_ENABLED', True),
+        classes=_read_notify_classes(),
+        cooldown=_read_number('NOTIFY_COOLDOWN', '60', 1.0, 86400.0),
+        absence_seconds=_read_number('NOTIFY_ABSENCE_SECONDS', '15', 1.0, 3600.0),
+        confirm_frames=int(_read_number('NOTIFY_CONFIRM_FRAMES', '2', 1, 30)),
+        sound=_read_bool('NOTIFY_SOUND', True),
+    )
+
+
 def load_ptz_settings(host: str) -> PtzSettings:
     '''Read pan/tilt settings. ONVIF uses TAPO_USER/TAPO_PASSWORD; pytapo uses admin + cloud password.'''
     enabled = _read_bool('PTZ_ENABLED', True)
@@ -140,6 +184,8 @@ def load_ptz_settings(host: str) -> PtzSettings:
         raise ValueError('PTZ needs credentials (TAPO_USER/TAPO_PASSWORD for onvif, or PTZ_CLOUD_PASSWORD for pytapo)')
     return PtzSettings(
         enabled=enabled,
+        auto_follow=_read_bool('PTZ_AUTO_FOLLOW', False),
+        manual_step=int(_read_number('PTZ_MANUAL_STEP', '15', 5, 60)),
         protocol=protocol,
         continuous=_read_bool('PTZ_CONTINUOUS', False),
         onvif_port=int(_read_number('ONVIF_PORT', '2020', 1, 65535)),
@@ -178,4 +224,5 @@ def load_config(show_window: bool) -> AppConfig:
         show_window=show_window,
         log_path=os.getenv('EVENT_LOG', 'logs/events.csv'),
         ptz=load_ptz_settings(host),
+        notifications=load_notification_settings(),
     )

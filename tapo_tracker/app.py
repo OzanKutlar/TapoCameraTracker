@@ -1,8 +1,9 @@
-'''Main processing loop.'''
+'''Main processing loop with keyboard camera positioning, background mode, and cat alerts.'''
 import logging
+import sys
 import time
 from dataclasses import dataclass, field
-from typing import Optional
+from typing import Optional, Tuple
 
 import cv2
 import numpy as np
@@ -11,12 +12,36 @@ from .camera import CameraStream
 from .config import AppConfig
 from .detectors import ObjectTracker
 from .events import EventLog
+from .notifier import PetNotifier
 from .ptz import PtzController
 from .renderer import render
 
 LOG = logging.getLogger(__name__)
-WINDOW_NAME = 'Tapo Pet Tracker (p=pause, a=all objects, q=quit)'
+WINDOW_NAME = 'Tapo Pet Tracker (WASD/Arrows=move, h=hide, q=quit)'
 FRAME_TIMEOUT_SECONDS = 2.0
+MANUAL_STEP_INCREMENT = 5
+
+ARROW_KEY_DIRS = {
+    2424832: (-1, 0),  # Windows Left
+    2490368: (0, 1),   # Windows Up
+    2555904: (1, 0),   # Windows Right
+    2621440: (0, -1),  # Windows Down
+    65361: (-1, 0),    # X11 Left
+    65362: (0, 1),     # X11 Up
+    65363: (1, 0),     # X11 Right
+    65364: (0, -1),    # X11 Down
+    63234: (-1, 0),    # macOS Left
+    63232: (0, 1),     # macOS Up
+    63235: (1, 0),     # macOS Right
+    63233: (0, -1),    # macOS Down
+}
+
+WASD_DIRS = {
+    'w': (0, 1),
+    's': (0, -1),
+    'a': (-1, 0),
+    'd': (1, 0),
+}
 
 
 class _FpsMeter:
@@ -41,6 +66,8 @@ class Pipeline:
     objects: ObjectTracker
     events: EventLog
     ptz: Optional[PtzController]
+    notifier: Optional[PetNotifier]
+    window_open: bool = True
     fps: _FpsMeter = field(default_factory=_FpsMeter)
     show_all: bool = True
 
@@ -57,8 +84,15 @@ def _start_ptz(config: AppConfig) -> Optional[PtzController]:
         return None
 
 
+def _start_notifier(config: AppConfig) -> Optional[PetNotifier]:
+    '''Start desktop notifications if enabled.'''
+    if not config.notifications.enabled:
+        return None
+    return PetNotifier(config.notifications)
+
+
 def build_pipeline(config: AppConfig) -> Pipeline:
-    '''Create the detector, event log, and optional PTZ controller.'''
+    '''Create the detector, event log, optional PTZ controller, and optional notifier.'''
     return Pipeline(
         objects=ObjectTracker(
             config.model_path,
@@ -69,31 +103,141 @@ def build_pipeline(config: AppConfig) -> Pipeline:
         ),
         events=EventLog(config.log_path),
         ptz=_start_ptz(config),
+        notifier=_start_notifier(config),
+        window_open=config.show_window,
     )
 
 
-def process_frame(frame: np.ndarray, pipeline: Pipeline, show_window: bool) -> bool:
-    '''Run detection, pet PTZ tracking and rendering on one frame. Returns False on quit.'''
+def _close_window(pipeline: Pipeline) -> None:
+    '''Close the OpenCV preview window while keeping background monitoring active.'''
+    if not pipeline.window_open:
+        return
+    pipeline.window_open = False
+    try:
+        cv2.destroyWindow(WINDOW_NAME)
+        cv2.waitKey(1)
+    except cv2.error:
+        pass
+    LOG.info(
+        'Preview window closed; still monitoring in background. '
+        'Press "v" in terminal to reopen view, "n" to mute/unmute alerts, or "q"/Ctrl+C to quit.'
+    )
+
+
+def _window_closed_by_user() -> bool:
+    '''Return True if the user closed the OpenCV window via its titlebar button.'''
+    try:
+        return cv2.getWindowProperty(WINDOW_NAME, cv2.WND_PROP_VISIBLE) < 1
+    except cv2.error:
+        return True
+
+
+def _resolve_move_dir(key: int, char: str) -> Optional[Tuple[int, int]]:
+    if key in ARROW_KEY_DIRS:
+        return ARROW_KEY_DIRS[key]
+    return WASD_DIRS.get(char)
+
+
+def _handle_window_key(key: int, pipeline: Pipeline) -> bool:
+    '''Handle a keypress from the OpenCV window. Returns False on quit.'''
+    if key == -1:
+        return True
+    char = chr(key).lower() if 0 <= key <= 0xFF else ''
+    move_dir = _resolve_move_dir(key, char)
+    if move_dir is not None:
+        if pipeline.ptz is not None:
+            pipeline.ptz.manual_move(move_dir[0], move_dir[1])
+        else:
+            LOG.warning('Camera movement unavailable (PTZ is disabled or failed to connect)')
+        return True
+    if char in ('[', '-') and pipeline.ptz is not None:
+        pipeline.ptz.adjust_manual_step(-MANUAL_STEP_INCREMENT)
+    elif char in (']', '+', '=') and pipeline.ptz is not None:
+        pipeline.ptz.adjust_manual_step(MANUAL_STEP_INCREMENT)
+    elif char == 'h':
+        _close_window(pipeline)
+    elif char == 'p' and pipeline.ptz is not None:
+        pipeline.ptz.toggle()
+    elif char == 'o':
+        pipeline.show_all = not pipeline.show_all
+        LOG.info('Showing %s boxes', 'all object' if pipeline.show_all else 'pet-only')
+    elif char == 'n' and pipeline.notifier is not None:
+        pipeline.notifier.toggle()
+    elif char == 'q':
+        return False
+    return True
+
+
+def _poll_terminal_key() -> Optional[str]:
+    '''Read a single non-blocking key from an interactive Windows console, if available.'''
+    if sys.platform != 'win32':
+        return None
+    try:
+        import msvcrt
+        if not msvcrt.kbhit():
+            return None
+        raw = msvcrt.getwch()
+    except (ImportError, OSError):
+        return None
+    if raw in ('\x00', '\xe0'):
+        try:
+            if msvcrt.kbhit():
+                msvcrt.getwch()
+        except OSError:
+            pass
+        return None
+    return raw.lower()
+
+
+def _handle_background_input(pipeline: Pipeline) -> bool:
+    '''Handle optional terminal shortcuts while running without a preview window.'''
+    char = _poll_terminal_key()
+    if char is None:
+        return True
+    if char == 'v':
+        pipeline.window_open = True
+        LOG.info('Preview window reopened')
+    elif char == 'n' and pipeline.notifier is not None:
+        pipeline.notifier.toggle()
+    elif char in ('q', '\x03'):
+        return False
+    return True
+
+
+def _build_hud(pipeline: Pipeline) -> str:
+    ptz_label = pipeline.ptz.status_label if pipeline.ptz is not None else 'PTZ: OFF'
+    alert_label = pipeline.notifier.status_label if pipeline.notifier is not None else 'Alerts: OFF'
+    view_tag = 'ALL' if pipeline.show_all else 'PETS'
+    line1 = f'{pipeline.fps.tick():.1f} FPS | {ptz_label} | {alert_label} | {view_tag}'
+    line2 = 'WASD/Arrows:move [/]:step h:hide p:auto o:all n:alert q:quit'
+    return f'{line1}\n{line2}'
+
+
+def process_frame(frame: np.ndarray, pipeline: Pipeline) -> bool:
+    '''Run detection, PTZ tracking, cat notifications, and optional rendering. Returns False on quit.'''
     detections = pipeline.objects.track(frame)
     pets = [d for d in detections if d.is_target]
     locked_box = pipeline.ptz.update(pets, frame.shape) if pipeline.ptz is not None else None
     for pet in pets:
         pipeline.events.record(pet.label, pet.track_id)
-    if not show_window:
-        return True
-    ptz_label = pipeline.ptz.status_label if pipeline.ptz is not None else 'PTZ: OFF'
-    view_tag = 'ALL' if pipeline.show_all else 'PETS'
-    hud = f'{pipeline.fps.tick():.1f} FPS | {ptz_label} | {view_tag} | p=pause a=all q=quit'
-    dead_zone = pipeline.ptz.dead_zone if pipeline.ptz is not None else None
+    if pipeline.notifier is not None:
+        pipeline.notifier.update(detections)
+    if not pipeline.window_open:
+        return _handle_background_input(pipeline)
+    dead_zone = (
+        pipeline.ptz.dead_zone
+        if pipeline.ptz is not None and pipeline.ptz.auto_follow_active
+        else None
+    )
     visible = detections if pipeline.show_all else pets
-    cv2.imshow(WINDOW_NAME, render(frame.copy(), visible, locked_box, dead_zone, hud))
-    key = cv2.waitKey(1) & 0xFF
-    if key == ord('p') and pipeline.ptz is not None:
-        pipeline.ptz.toggle()
-    elif key == ord('a'):
-        pipeline.show_all = not pipeline.show_all
-        LOG.info('Showing %s boxes', 'all object' if pipeline.show_all else 'pet-only')
-    return key != ord('q')
+    alert_text = pipeline.notifier.alert_banner() if pipeline.notifier is not None else ''
+    rendered = render(frame.copy(), visible, locked_box, dead_zone, _build_hud(pipeline), alert_text)
+    cv2.imshow(WINDOW_NAME, rendered)
+    key = cv2.waitKeyEx(1)
+    if _window_closed_by_user():
+        _close_window(pipeline)
+        return True
+    return _handle_window_key(key, pipeline)
 
 
 def run(config: AppConfig) -> None:
@@ -103,11 +247,18 @@ def run(config: AppConfig) -> None:
         with CameraStream(config.rtsp_url, config.reconnect_attempts, config.rtsp_transport) as camera:
             for _ in range(config.max_frames):
                 frame = camera.read(timeout=FRAME_TIMEOUT_SECONDS)
-                if frame is not None and not process_frame(frame, pipeline, config.show_window):
+                if frame is None:
+                    if not pipeline.window_open and not _handle_background_input(pipeline):
+                        LOG.info('Quit requested')
+                        break
+                    continue
+                if not process_frame(frame, pipeline):
                     LOG.info('Quit requested')
                     break
     finally:
+        if pipeline.notifier is not None:
+            pipeline.notifier.close()
         if pipeline.ptz is not None:
             pipeline.ptz.close()
-        if config.show_window:
+        if pipeline.window_open:
             cv2.destroyAllWindows()
