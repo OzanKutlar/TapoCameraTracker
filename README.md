@@ -19,6 +19,7 @@ A small Python app that connects to a local Tapo camera to detect and track pets
 python main.py               # preview window with keyboard camera controls
 python main.py --headless    # start directly in background monitoring mode
 python main.py --test-notify # send a test desktop notification and exit
+python main.py --test-beep   # emit a short test beep from the Tapo camera and exit
 ```
 
 ### Controls
@@ -29,10 +30,11 @@ python main.py --test-notify # send a test desktop notification and exit
 | `h` (or window `X` button) | Close preview window while keeping monitoring & alerts running |
 | `p` | Toggle PTZ auto-follow on/off |
 | `o` | Toggle showing all detected objects vs. pets only |
-| `n` | Mute / unmute desktop notifications |
+| `n` | Mute / unmute all alerts (desktop + camera beep) |
+| `b` | Toggle camera speaker beep on/off |
 | `q` | Quit the application |
 
-While running in the background (with the preview window closed), press `v` in the Windows terminal to reopen the preview window, `n` to mute/unmute alerts, or `q` / `Ctrl+C` to quit.
+While running in the background (with the preview window closed), press `v` in the Windows terminal to reopen the preview window, `n` to mute/unmute alerts, `b` to toggle camera beep, or `q` / `Ctrl+C` to quit.
 
 New sightings are appended to `logs/events.csv` (timestamp, label, track_id).
 
@@ -69,3 +71,5 @@ New sightings are appended to `logs/events.csv` (timestamp, label, track_id).
 | NOTIFY_ABSENCE_SECONDS | 15 | Seconds target must be out of view before re-arming entry alerts |
 | NOTIFY_CONFIRM_FRAMES | 2 | Consecutive frames required before sending an alert |
 | NOTIFY_SOUND | true | Play notification sound with desktop alerts |
+| CAMERA_BEEP_ENABLED | true | Pulse the Tapo camera speaker/alarm when a target pet enters range (requires `pytapo` / `PTZ_CLOUD_PASSWORD`) |
+| CAMERA_BEEP_DURATION | 1.0 | Duration in seconds of the camera beep pulse (`0.2`–`5.0`) |

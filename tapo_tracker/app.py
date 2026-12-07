@@ -3,17 +3,17 @@ import logging
 import sys
 import time
 from dataclasses import dataclass, field
-from typing import Optional, Tuple
+from typing import Callable, Optional, Tuple
 
 import cv2
 import numpy as np
 
 from .camera import CameraStream
-from .config import AppConfig
+from .config import AppConfig, load_pytapo_beep_credentials
 from .detectors import ObjectTracker
 from .events import EventLog
 from .notifier import PetNotifier
-from .ptz import PtzController
+from .ptz import CameraBeeper, PtzController
 from .renderer import render
 
 LOG = logging.getLogger(__name__)
@@ -67,6 +67,7 @@ class Pipeline:
     events: EventLog
     ptz: Optional[PtzController]
     notifier: Optional[PetNotifier]
+    beeper: Optional[CameraBeeper] = None
     window_open: bool = True
     fps: _FpsMeter = field(default_factory=_FpsMeter)
     show_all: bool = True
@@ -84,15 +85,43 @@ def _start_ptz(config: AppConfig) -> Optional[PtzController]:
         return None
 
 
-def _start_notifier(config: AppConfig) -> Optional[PetNotifier]:
-    '''Start desktop notifications if enabled.'''
-    if not config.notifications.enabled:
+def _start_camera_beeper(
+    config: AppConfig,
+    ptz: Optional[PtzController],
+) -> Tuple[Optional[CameraBeeper], Optional[Callable[[], None]]]:
+    '''Wire camera audio beep via active pytapo PTZ or standalone CameraBeeper fallback.'''
+    if not config.notifications.camera_beep:
+        return None, None
+    duration = config.notifications.camera_beep_duration
+    if ptz is not None and ptz.supports_beep:
+        return None, lambda: ptz.trigger_beep(duration)
+    user, password, cloud_password = load_pytapo_beep_credentials()
+    if not password:
+        LOG.warning('Camera beep requires PTZ_PROTOCOL=pytapo or PTZ_CLOUD_PASSWORD; continuing with desktop alerts only')
+        return None, None
+    try:
+        beeper = CameraBeeper(config.ptz.host, user, password, cloud_password)
+    except (ValueError, RuntimeError) as exc:
+        LOG.error('%s', exc)
+        LOG.warning('Continuing without camera beep')
+        return None, None
+    return beeper, lambda: beeper.trigger_beep(duration)
+
+
+def _start_notifier(
+    config: AppConfig,
+    on_alert: Optional[Callable[[], None]],
+) -> Optional[PetNotifier]:
+    '''Start desktop/camera alert tracking if either alert channel is enabled.'''
+    if not config.notifications.enabled and not config.notifications.camera_beep:
         return None
-    return PetNotifier(config.notifications)
+    return PetNotifier(config.notifications, on_alert=on_alert)
 
 
 def build_pipeline(config: AppConfig) -> Pipeline:
-    '''Create the detector, event log, optional PTZ controller, and optional notifier.'''
+    '''Create the detector, event log, optional PTZ controller, beeper, and notifier.'''
+    ptz = _start_ptz(config)
+    beeper, on_alert = _start_camera_beeper(config, ptz)
     return Pipeline(
         objects=ObjectTracker(
             config.model_path,
@@ -102,8 +131,9 @@ def build_pipeline(config: AppConfig) -> Pipeline:
             config.target_classes,
         ),
         events=EventLog(config.log_path),
-        ptz=_start_ptz(config),
-        notifier=_start_notifier(config),
+        ptz=ptz,
+        notifier=_start_notifier(config, on_alert),
+        beeper=beeper,
         window_open=config.show_window,
     )
 
@@ -120,7 +150,7 @@ def _close_window(pipeline: Pipeline) -> None:
         pass
     LOG.info(
         'Preview window closed; still monitoring in background. '
-        'Press "v" in terminal to reopen view, "n" to mute/unmute alerts, or "q"/Ctrl+C to quit.'
+        'Press "v" in terminal to reopen view, "n" to mute alerts, "b" to toggle camera beep, or "q"/Ctrl+C to quit.'
     )
 
 
@@ -163,6 +193,8 @@ def _handle_window_key(key: int, pipeline: Pipeline) -> bool:
         LOG.info('Showing %s boxes', 'all object' if pipeline.show_all else 'pet-only')
     elif char == 'n' and pipeline.notifier is not None:
         pipeline.notifier.toggle()
+    elif char == 'b' and pipeline.notifier is not None:
+        pipeline.notifier.toggle_camera_beep()
     elif char == 'q':
         return False
     return True
@@ -199,6 +231,8 @@ def _handle_background_input(pipeline: Pipeline) -> bool:
         LOG.info('Preview window reopened')
     elif char == 'n' and pipeline.notifier is not None:
         pipeline.notifier.toggle()
+    elif char == 'b' and pipeline.notifier is not None:
+        pipeline.notifier.toggle_camera_beep()
     elif char in ('q', '\x03'):
         return False
     return True
@@ -209,7 +243,7 @@ def _build_hud(pipeline: Pipeline) -> str:
     alert_label = pipeline.notifier.status_label if pipeline.notifier is not None else 'Alerts: OFF'
     view_tag = 'ALL' if pipeline.show_all else 'PETS'
     line1 = f'{pipeline.fps.tick():.1f} FPS | {ptz_label} | {alert_label} | {view_tag}'
-    line2 = 'WASD/Arrows:move [/]:step h:hide p:auto o:all n:alert q:quit'
+    line2 = 'WASD/Arrows:move [/]:step h:hide p:auto o:all n:alert b:beep q:quit'
     return f'{line1}\n{line2}'
 
 
@@ -258,6 +292,8 @@ def run(config: AppConfig) -> None:
     finally:
         if pipeline.notifier is not None:
             pipeline.notifier.close()
+        if pipeline.beeper is not None:
+            pipeline.beeper.close()
         if pipeline.ptz is not None:
             pipeline.ptz.close()
         if pipeline.window_open:

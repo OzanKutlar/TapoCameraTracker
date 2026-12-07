@@ -147,26 +147,33 @@ class _VelocityLead:
         return pred_x, pred_y
 
 
+def _connect_pytapo(host: str, user: str, password: str, cloud_password: str):
+    '''Connect to a Tapo camera via pytapo (port 443).'''
+    if not host or not user or not password:
+        raise ValueError('pytapo host, user, and password must not be empty')
+    try:
+        from pytapo import Tapo
+    except ImportError as exc:
+        raise RuntimeError('pytapo is not installed; run pip install -r requirements.txt') from exc
+    try:
+        if cloud_password:
+            return Tapo(host, user, password, cloudPassword=cloud_password)
+        return Tapo(host, user, password)
+    except Exception as exc:
+        raise RuntimeError(
+            f'Tapo control API login failed as {user!r}: {type(exc).__name__}: {exc}. '
+            'Try PTZ_PROTOCOL=onvif or run py tools/ptz_login_check.py.'
+        ) from exc
+
+
 class _PytapoClient:
-    '''Adapter giving pytapo the same move/stop/close interface as OnvifPtzClient.'''
+    '''Adapter giving pytapo the same move/stop/beep/close interface as OnvifPtzClient.'''
 
     supports_continuous = False
+    supports_beep = True
 
-    def __init__(self, settings: PtzSettings) -> None:
-        try:
-            from pytapo import Tapo
-        except ImportError as exc:
-            raise RuntimeError('pytapo is not installed; run pip install -r requirements.txt') from exc
-        try:
-            if settings.cloud_password:
-                self._tapo = Tapo(settings.host, settings.user, settings.password, cloudPassword=settings.cloud_password)
-            else:
-                self._tapo = Tapo(settings.host, settings.user, settings.password)
-        except Exception as exc:
-            raise RuntimeError(
-                f'Tapo control API login failed as {settings.user!r}: {type(exc).__name__}: {exc}. '
-                'Try PTZ_PROTOCOL=onvif or run py tools/ptz_login_check.py.'
-            ) from exc
+    def __init__(self, host: str, user: str, password: str, cloud_password: str = '') -> None:
+        self._tapo = _connect_pytapo(host, user, password, cloud_password)
 
     def start_move(self, vx: float, vy: float) -> None:
         raise NotImplementedError('pytapo does not support continuous velocity mode')
@@ -178,6 +185,23 @@ class _PytapoClient:
         if not stop_event.is_set():
             self._tapo.moveMotor(pan, tilt)
 
+    def beep(self, duration: float, stop_event: threading.Event) -> None:
+        '''Pulse the camera built-in alarm for a short duration, always stopping afterward.'''
+        if not 0.1 <= duration <= 10.0:
+            raise ValueError('beep duration must be between 0.1 and 10.0 seconds')
+        if stop_event.is_set():
+            return
+        if not hasattr(self._tapo, 'startManualAlarm') or not hasattr(self._tapo, 'stopManualAlarm'):
+            raise RuntimeError('Installed pytapo library does not support manual camera alarm')
+        self._tapo.startManualAlarm()
+        try:
+            stop_event.wait(duration)
+        finally:
+            try:
+                self._tapo.stopManualAlarm()
+            except Exception as exc:
+                LOG.error('Failed to stop Tapo camera alarm: %s', exc)
+
     def close(self) -> None:
         try:
             self._tapo.close()
@@ -185,11 +209,67 @@ class _PytapoClient:
             LOG.debug('pytapo close failed: %s', exc)
 
 
+def test_camera_beep(host: str, user: str, password: str, cloud_password: str, duration: float) -> None:
+    '''Connect via pytapo, trigger one short alarm pulse, and disconnect.'''
+    client = _PytapoClient(host, user, password, cloud_password)
+    try:
+        client.beep(duration, threading.Event())
+    finally:
+        client.close()
+
+
+class CameraBeeper:
+    '''Standalone background Tapo camera alarm pulser when pytapo PTZ is not active.'''
+
+    def __init__(self, host: str, user: str, password: str, cloud_password: str = '') -> None:
+        self._client = _PytapoClient(host, user, password, cloud_password)
+        self._stop = threading.Event()
+        self._requested = threading.Event()
+        self._lock = threading.Lock()
+        self._duration = 1.0
+        self._thread = threading.Thread(target=self._worker, name='camera-beep', daemon=True)
+        self._thread.start()
+        LOG.info('Standalone camera beeper ready (pytapo)')
+
+    def trigger_beep(self, duration: float) -> bool:
+        if not 0.1 <= duration <= 10.0:
+            raise ValueError('beep duration must be between 0.1 and 10.0 seconds')
+        if self._stop.is_set():
+            return False
+        with self._lock:
+            self._duration = duration
+        self._requested.set()
+        return True
+
+    def _worker(self) -> None:
+        for _ in range(MAX_COMMANDS):
+            if self._stop.is_set():
+                return
+            if not self._requested.wait(timeout=QUEUE_POLL_SECONDS):
+                continue
+            if self._stop.is_set():
+                return
+            self._requested.clear()
+            with self._lock:
+                duration = self._duration
+            try:
+                self._client.beep(duration, self._stop)
+                LOG.info('Camera beep emitted (%.1fs)', duration)
+            except Exception as exc:
+                LOG.warning('Camera beep failed (%s): %s', type(exc).__name__, exc)
+
+    def close(self) -> None:
+        self._stop.set()
+        self._requested.set()
+        self._thread.join(timeout=JOIN_TIMEOUT_SECONDS)
+        self._client.close()
+
+
 def _connect(settings: PtzSettings):
     '''Create the configured PTZ motor client (ONVIF or pytapo).'''
     if settings.protocol == 'onvif':
         return OnvifPtzClient(settings.host, settings.user, settings.password, port=settings.onvif_port)
-    return _PytapoClient(settings)
+    return _PytapoClient(settings.host, settings.user, settings.password, settings.cloud_password)
 
 
 def _offer_latest(commands: queue.Queue, item: Command) -> bool:
@@ -229,6 +309,8 @@ class PtzController:
             self._paused.set()
         self._manual_step = max(MIN_MOTOR_STEP, min(MAX_MANUAL_STEP, settings.manual_step))
         self._busy = threading.Event()
+        self._beep_requested = threading.Event()
+        self._beep_duration = 1.0
         self._state_lock = threading.Lock()
         self._move_done_at = 0.0
         self._locked_id: Optional[int] = None
@@ -250,6 +332,21 @@ class PtzController:
     @property
     def auto_follow_active(self) -> bool:
         return not self._paused.is_set()
+
+    @property
+    def supports_beep(self) -> bool:
+        return bool(getattr(self._client, 'supports_beep', False))
+
+    def trigger_beep(self, duration: float) -> bool:
+        '''Queue a short audio beep pulse on the existing pytapo worker thread.'''
+        if not 0.1 <= duration <= 10.0:
+            raise ValueError('beep duration must be between 0.1 and 10.0 seconds')
+        if not self.supports_beep or self._stop.is_set():
+            return False
+        with self._state_lock:
+            self._beep_duration = duration
+        self._beep_requested.set()
+        return True
 
     @property
     def status_label(self) -> str:
@@ -356,9 +453,15 @@ class PtzController:
                 self._worker_moving = False
 
     def _worker_once(self) -> None:
+        if self._beep_requested.is_set():
+            self._run_beep()
+            return
         try:
             kind, a, b = self._commands.get(timeout=QUEUE_POLL_SECONDS)
         except queue.Empty:
+            if self._beep_requested.is_set():
+                self._run_beep()
+                return
             if self._worker_moving and time.monotonic() - self._worker_last_vel_at >= WATCHDOG_SECONDS:
                 self._client.stop()
                 self._worker_moving = False
@@ -374,6 +477,21 @@ class PtzController:
                 self._client.stop()
                 self._worker_moving = False
             self._run_step(int(a), int(b))
+
+    def _run_beep(self) -> None:
+        self._beep_requested.clear()
+        if not self.supports_beep:
+            return
+        with self._state_lock:
+            duration = self._beep_duration
+        if self._worker_moving:
+            self._client.stop()
+            self._worker_moving = False
+        try:
+            self._client.beep(duration, self._stop)
+            LOG.info('Camera beep emitted (%.1fs)', duration)
+        except Exception as exc:
+            LOG.warning('Camera beep failed (%s): %s', type(exc).__name__, exc)
 
     def _run_vel(self, vx: float, vy: float) -> None:
         try:

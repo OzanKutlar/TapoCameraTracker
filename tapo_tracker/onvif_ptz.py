@@ -197,6 +197,7 @@ class OnvifPtzClient:
             raise RuntimeError(f'ONVIF invalid XML (HTTP {response.status_code})') from exc
 
     supports_continuous = True
+    supports_beep = False
 
     def start_move(self, vx: float, vy: float) -> None:
         '''Start or update continuous pan/tilt velocity in [-1.0, 1.0].'''

@@ -6,7 +6,7 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Optional, Sequence, Set, Tuple
+from typing import Callable, Optional, Sequence, Set, Tuple
 from xml.sax.saxutils import escape
 
 from .config import NotificationSettings
@@ -171,11 +171,15 @@ def _enqueue_latest(items: queue.Queue, item: NotificationItem) -> bool:
 
 
 class PetNotifier:
-    '''Detects when a configured pet enters camera range and dispatches alerts asynchronously.'''
+    '''Detects when a configured pet enters camera range and dispatches desktop/camera alerts.'''
 
-    def __init__(self, settings: NotificationSettings) -> None:
-        if not settings.enabled:
-            raise ValueError('PetNotifier requires NOTIFY_ENABLED=true')
+    def __init__(
+        self,
+        settings: NotificationSettings,
+        on_alert: Optional[Callable[[], None]] = None,
+    ) -> None:
+        if not settings.enabled and not settings.camera_beep:
+            raise ValueError('PetNotifier requires NOTIFY_ENABLED=true or CAMERA_BEEP_ENABLED=true')
         if not settings.classes:
             raise ValueError('Notification classes must not be empty')
         if settings.confirm_frames < 1:
@@ -183,8 +187,12 @@ class PetNotifier:
         if settings.cooldown <= 0 or settings.absence_seconds <= 0:
             raise ValueError('cooldown and absence_seconds must be positive')
         self._settings = settings
+        self._on_alert = on_alert
         self._classes: Set[str] = set(settings.classes)
         self._muted = threading.Event()
+        self._beep_enabled = threading.Event()
+        if settings.camera_beep and on_alert is not None:
+            self._beep_enabled.set()
         self._stop = threading.Event()
         self._queue: queue.Queue = queue.Queue(maxsize=4)
         self._consecutive = 0
@@ -196,8 +204,10 @@ class PetNotifier:
         self._thread = threading.Thread(target=self._worker, name='notifier', daemon=True)
         self._thread.start()
         LOG.info(
-            'Desktop alerts enabled for: %s (confirm=%d frames, absence=%.0fs, cooldown=%.0fs)',
+            'Alerts enabled for: %s (desktop=%s, camera_beep=%s, confirm=%d frames, absence=%.0fs, cooldown=%.0fs)',
             ', '.join(settings.classes),
+            settings.enabled,
+            self._beep_enabled.is_set(),
             settings.confirm_frames,
             settings.absence_seconds,
             settings.cooldown,
@@ -206,8 +216,9 @@ class PetNotifier:
     @property
     def status_label(self) -> str:
         state = 'MUTED' if self._muted.is_set() else 'ON'
+        beep_tag = '+beep' if self._beep_enabled.is_set() else ''
         targets = ','.join(self._settings.classes)
-        return f'Alerts: {state} ({targets})'
+        return f'Alerts: {state}{beep_tag} ({targets})'
 
     def alert_banner(self, now: Optional[float] = None) -> str:
         '''Return a short HUD alert message while recently triggered, else empty string.'''
@@ -215,13 +226,25 @@ class PetNotifier:
         return self._banner_text if current < self._banner_until else ''
 
     def toggle(self) -> None:
-        '''Mute or unmute desktop notifications.'''
+        '''Mute or unmute all alerts.'''
         if self._muted.is_set():
             self._muted.clear()
-            LOG.info('Desktop notifications unmuted')
+            LOG.info('Alerts unmuted')
         else:
             self._muted.set()
-            LOG.info('Desktop notifications muted')
+            LOG.info('Alerts muted')
+
+    def toggle_camera_beep(self) -> None:
+        '''Enable or disable the camera speaker beep independently of desktop notifications.'''
+        if self._on_alert is None:
+            LOG.warning('Camera beep unavailable (requires PTZ_PROTOCOL=pytapo or PTZ_CLOUD_PASSWORD)')
+            return
+        if self._beep_enabled.is_set():
+            self._beep_enabled.clear()
+            LOG.info('Camera beep disabled')
+        else:
+            self._beep_enabled.set()
+            LOG.info('Camera beep enabled')
 
     def update(self, detections: Sequence[Detection], now: Optional[float] = None) -> bool:
         '''Update presence state with current detections. Returns True if an alert was queued.'''
@@ -259,7 +282,16 @@ class PetNotifier:
         self._banner_text = f'ALERT: {best.label.upper()} IN RANGE'
         self._banner_until = current + ALERT_BANNER_SECONDS
         LOG.info('Alert triggered: %s', message)
-        return _enqueue_latest(self._queue, (DEFAULT_TITLE, message))
+        triggered = False
+        if self._settings.enabled:
+            triggered = _enqueue_latest(self._queue, (DEFAULT_TITLE, message))
+        if self._beep_enabled.is_set() and self._on_alert is not None:
+            try:
+                self._on_alert()
+                triggered = True
+            except Exception as exc:
+                LOG.warning('Camera beep callback failed: %s', exc)
+        return triggered
 
     def _worker(self) -> None:
         for _ in range(MAX_NOTIFICATIONS):

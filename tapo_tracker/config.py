@@ -37,7 +37,7 @@ class PtzSettings:
 
 @dataclass(frozen=True)
 class NotificationSettings:
-    '''Desktop notification settings for pet entry alerts.'''
+    '''Desktop notification and camera beep settings for pet entry alerts.'''
 
     enabled: bool
     classes: Tuple[str, ...]
@@ -45,6 +45,8 @@ class NotificationSettings:
     absence_seconds: float
     confirm_frames: int
     sound: bool
+    camera_beep: bool
+    camera_beep_duration: float
 
 
 @dataclass(frozen=True)
@@ -163,7 +165,7 @@ def _read_notify_classes() -> Tuple[str, ...]:
 
 
 def load_notification_settings() -> NotificationSettings:
-    '''Read desktop alert settings from environment variables.'''
+    '''Read desktop alert and camera beep settings from environment variables.'''
     return NotificationSettings(
         enabled=_read_bool('NOTIFY_ENABLED', True),
         classes=_read_notify_classes(),
@@ -171,7 +173,17 @@ def load_notification_settings() -> NotificationSettings:
         absence_seconds=_read_number('NOTIFY_ABSENCE_SECONDS', '15', 1.0, 3600.0),
         confirm_frames=int(_read_number('NOTIFY_CONFIRM_FRAMES', '2', 1, 30)),
         sound=_read_bool('NOTIFY_SOUND', True),
+        camera_beep=_read_bool('CAMERA_BEEP_ENABLED', True),
+        camera_beep_duration=_read_number('CAMERA_BEEP_DURATION', '1.0', 0.2, 5.0),
     )
+
+
+def load_pytapo_beep_credentials() -> Tuple[str, str, str]:
+    '''Resolve (user, password, cloud_password) for pytapo port-443 camera alarm control.'''
+    cloud_password = os.getenv('PTZ_CLOUD_PASSWORD', '')
+    user = os.getenv('PTZ_USER', '').strip() or 'admin'
+    password = os.getenv('PTZ_PASSWORD', '') or cloud_password
+    return user, password, cloud_password
 
 
 def load_ptz_settings(host: str) -> PtzSettings:
