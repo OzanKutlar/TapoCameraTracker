@@ -49,6 +49,7 @@ class NotificationSettings:
     camera_beep_duration: float
     camera_beep_audio_id: int
     camera_beep_volume: int
+    camera_beep_interval: float = 2.0
 
 
 @dataclass(frozen=True)
@@ -179,6 +180,7 @@ def load_notification_settings() -> NotificationSettings:
         camera_beep_duration=_read_number('CAMERA_BEEP_DURATION', '0.4', 0.1, 5.0),
         camera_beep_audio_id=int(_read_number('CAMERA_BEEP_AUDIO_ID', '1', 0, 20)),
         camera_beep_volume=int(_read_number('CAMERA_BEEP_VOLUME', '30', 1, 100)),
+        camera_beep_interval=_read_number('CAMERA_BEEP_INTERVAL', '2.0', 0.0, 3600.0),
     )
 
 

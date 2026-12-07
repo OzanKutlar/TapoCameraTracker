@@ -186,6 +186,8 @@ class PetNotifier:
             raise ValueError('confirm_frames must be >= 1')
         if settings.cooldown <= 0 or settings.absence_seconds <= 0:
             raise ValueError('cooldown and absence_seconds must be positive')
+        if settings.camera_beep_interval < 0:
+            raise ValueError('camera_beep_interval must be >= 0')
         self._settings = settings
         self._on_alert = on_alert
         self._classes: Set[str] = set(settings.classes)
@@ -199,15 +201,17 @@ class PetNotifier:
         self._in_view = False
         self._last_seen_at: Optional[float] = None
         self._last_notified_at: Optional[float] = None
+        self._last_beep_at: Optional[float] = None
         self._banner_text = ''
         self._banner_until = 0.0
         self._thread = threading.Thread(target=self._worker, name='notifier', daemon=True)
         self._thread.start()
         LOG.info(
-            'Alerts enabled for: %s (desktop=%s, camera_beep=%s, confirm=%d frames, absence=%.0fs, cooldown=%.0fs)',
+            'Alerts enabled for: %s (desktop=%s, camera_beep=%s, beep_interval=%.1fs, confirm=%d frames, absence=%.0fs, cooldown=%.0fs)',
             ', '.join(settings.classes),
             settings.enabled,
             self._beep_enabled.is_set(),
+            settings.camera_beep_interval,
             settings.confirm_frames,
             settings.absence_seconds,
             settings.cooldown,
@@ -262,36 +266,73 @@ class PetNotifier:
                 self._in_view = False
                 LOG.debug('Alert target absent for %.1fs; notification re-armed', self._settings.absence_seconds)
 
-    def _handle_presence(self, matches: Sequence[Detection], current: float) -> bool:
-        self._last_seen_at = current
-        self._consecutive += 1
-        if self._in_view or self._consecutive < self._settings.confirm_frames:
-            return False
-        self._in_view = True
-        if self._muted.is_set():
-            LOG.info('Target entered camera range, but notifications are muted')
+    def _refresh_banner(self, label: str, current: float) -> None:
+        self._banner_text = f'ALERT: {label.upper()} IN RANGE'
+        self._banner_until = current + ALERT_BANNER_SECONDS
+
+    def _maybe_notify_desktop(self, best: Detection, current: float) -> bool:
+        if not self._settings.enabled:
             return False
         if self._last_notified_at is not None:
             remaining = self._settings.cooldown - (current - self._last_notified_at)
             if remaining > 0:
-                LOG.info('Target entered camera range (alert cooldown %.0fs remaining)', remaining)
+                LOG.info('Target entered camera range (desktop alert cooldown %.0fs remaining)', remaining)
                 return False
-        best = max(matches, key=lambda d: d.confidence)
         message = f'{best.label.capitalize()} entered camera range ({best.confidence:.0%} confidence)'
         self._last_notified_at = current
-        self._banner_text = f'ALERT: {best.label.upper()} IN RANGE'
-        self._banner_until = current + ALERT_BANNER_SECONDS
+        self._refresh_banner(best.label, current)
         LOG.info('Alert triggered: %s', message)
-        triggered = False
-        if self._settings.enabled:
-            triggered = _enqueue_latest(self._queue, (DEFAULT_TITLE, message))
-        if self._beep_enabled.is_set() and self._on_alert is not None:
-            try:
-                self._on_alert()
-                triggered = True
-            except Exception as exc:
-                LOG.warning('Camera beep callback failed: %s', exc)
-        return triggered
+        return _enqueue_latest(self._queue, (DEFAULT_TITLE, message))
+
+    def _should_beep(self, current: float, is_entry: bool) -> bool:
+        if not self._beep_enabled.is_set() or self._on_alert is None:
+            return False
+        interval = self._settings.camera_beep_interval
+        if interval == 0.0:
+            if not is_entry:
+                return False
+            return self._last_beep_at is None or current - self._last_beep_at >= self._settings.cooldown
+        return self._last_beep_at is None or current - self._last_beep_at >= interval
+
+    def _maybe_trigger_beep(self, best: Detection, current: float, is_entry: bool) -> bool:
+        if not self._should_beep(current, is_entry):
+            return False
+        self._last_beep_at = current
+        self._refresh_banner(best.label, current)
+        if is_entry:
+            LOG.info(
+                'Camera alarm triggered: %s entered camera range (%.0f%% confidence)',
+                best.label.capitalize(),
+                best.confidence * 100,
+            )
+        else:
+            LOG.info(
+                'Camera alarm repeating: %s still in camera range (%.0f%% confidence)',
+                best.label.capitalize(),
+                best.confidence * 100,
+            )
+        try:
+            self._on_alert()
+            return True
+        except Exception as exc:
+            LOG.warning('Camera beep callback failed: %s', exc)
+            return False
+
+    def _handle_presence(self, matches: Sequence[Detection], current: float) -> bool:
+        self._last_seen_at = current
+        self._consecutive += 1
+        if self._consecutive < self._settings.confirm_frames:
+            return False
+        is_entry = not self._in_view
+        self._in_view = True
+        if self._muted.is_set():
+            if is_entry:
+                LOG.info('Target entered camera range, but notifications are muted')
+            return False
+        best = max(matches, key=lambda d: d.confidence)
+        desktop_sent = self._maybe_notify_desktop(best, current) if is_entry else False
+        beep_sent = self._maybe_trigger_beep(best, current, is_entry)
+        return desktop_sent or beep_sent
 
     def _worker(self) -> None:
         for _ in range(MAX_NOTIFICATIONS):
