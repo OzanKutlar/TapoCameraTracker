@@ -185,14 +185,48 @@ class _PytapoClient:
         if not stop_event.is_set():
             self._tapo.moveMotor(pan, tilt)
 
-    def beep(self, duration: float, stop_event: threading.Event) -> None:
-        '''Pulse the camera built-in alarm for a short duration, always stopping afterward.'''
-        if not 0.1 <= duration <= 10.0:
-            raise ValueError('beep duration must be between 0.1 and 10.0 seconds')
-        if stop_event.is_set():
+    def _get_speaker_volume(self) -> Optional[int]:
+        if not hasattr(self._tapo, 'getAudioConfig'):
+            return None
+        try:
+            cfg = self._tapo.getAudioConfig()
+            raw = cfg.get('audio_config', {}).get('speaker', {}).get('volume')
+            return int(raw) if raw is not None else None
+        except Exception as exc:
+            LOG.debug('Could not read camera speaker volume: %s', exc)
+            return None
+
+    def _set_speaker_volume(self, volume: int) -> None:
+        if not hasattr(self._tapo, 'setSpeakerVolume'):
             return
+        try:
+            self._tapo.setSpeakerVolume(volume)
+        except Exception as exc:
+            LOG.warning('Could not set camera speaker volume to %d: %s', volume, exc)
+
+    def _pulse_usr_def_audio(self, duration: float, stop_event: threading.Event, audio_id: int) -> bool:
+        if not hasattr(self._tapo, 'testUsrDefAudio'):
+            return False
+        try:
+            self._tapo.testUsrDefAudio(audio_id, True)
+        except Exception as exc:
+            msg = str(exc)
+            if '-40106' in msg or '-40210' in msg:
+                LOG.debug('testUsrDefAudio unsupported on this camera (%s); trying manual alarm', msg)
+                return False
+            raise
+        try:
+            stop_event.wait(duration)
+        finally:
+            try:
+                self._tapo.testUsrDefAudio(audio_id, False)
+            except Exception as exc:
+                LOG.error('Failed to stop Tapo audio playback: %s', exc)
+        return True
+
+    def _pulse_manual_alarm(self, duration: float, stop_event: threading.Event) -> None:
         if not hasattr(self._tapo, 'startManualAlarm') or not hasattr(self._tapo, 'stopManualAlarm'):
-            raise RuntimeError('Installed pytapo library does not support manual camera alarm')
+            raise RuntimeError('Installed pytapo library does not support camera audio alerts')
         self._tapo.startManualAlarm()
         try:
             stop_event.wait(duration)
@@ -202,6 +236,34 @@ class _PytapoClient:
             except Exception as exc:
                 LOG.error('Failed to stop Tapo camera alarm: %s', exc)
 
+    def beep(
+        self,
+        duration: float,
+        stop_event: threading.Event,
+        audio_id: int = 1,
+        volume: Optional[int] = None,
+    ) -> None:
+        '''Play a brief camera tone/alarm pulse, temporarily lowering speaker volume if requested.'''
+        if not 0.1 <= duration <= 10.0:
+            raise ValueError('beep duration must be between 0.1 and 10.0 seconds')
+        if audio_id < 0:
+            raise ValueError('audio_id must be >= 0')
+        if volume is not None and not 1 <= volume <= 100:
+            raise ValueError('volume must be between 1 and 100')
+        if stop_event.is_set():
+            return
+        prev_volume: Optional[int] = None
+        if volume is not None:
+            prev_volume = self._get_speaker_volume()
+            if prev_volume != volume:
+                self._set_speaker_volume(volume)
+        try:
+            if not self._pulse_usr_def_audio(duration, stop_event, audio_id):
+                self._pulse_manual_alarm(duration, stop_event)
+        finally:
+            if volume is not None and prev_volume is not None and prev_volume != volume:
+                self._set_speaker_volume(prev_volume)
+
     def close(self) -> None:
         try:
             self._tapo.close()
@@ -209,35 +271,47 @@ class _PytapoClient:
             LOG.debug('pytapo close failed: %s', exc)
 
 
-def test_camera_beep(host: str, user: str, password: str, cloud_password: str, duration: float) -> None:
-    '''Connect via pytapo, trigger one short alarm pulse, and disconnect.'''
+def test_camera_beep(
+    host: str,
+    user: str,
+    password: str,
+    cloud_password: str,
+    duration: float,
+    audio_id: int = 1,
+    volume: Optional[int] = 30,
+) -> None:
+    '''Connect via pytapo, trigger one short audio pulse, and disconnect.'''
     client = _PytapoClient(host, user, password, cloud_password)
     try:
-        client.beep(duration, threading.Event())
+        client.beep(duration, threading.Event(), audio_id=audio_id, volume=volume)
     finally:
         client.close()
 
 
 class CameraBeeper:
-    '''Standalone background Tapo camera alarm pulser when pytapo PTZ is not active.'''
+    '''Standalone background Tapo camera audio pulser when pytapo PTZ is not active.'''
 
     def __init__(self, host: str, user: str, password: str, cloud_password: str = '') -> None:
         self._client = _PytapoClient(host, user, password, cloud_password)
         self._stop = threading.Event()
         self._requested = threading.Event()
         self._lock = threading.Lock()
-        self._duration = 1.0
+        self._beep_params: Tuple[float, int, Optional[int]] = (0.4, 1, 30)
         self._thread = threading.Thread(target=self._worker, name='camera-beep', daemon=True)
         self._thread.start()
         LOG.info('Standalone camera beeper ready (pytapo)')
 
-    def trigger_beep(self, duration: float) -> bool:
+    def trigger_beep(self, duration: float, audio_id: int = 1, volume: Optional[int] = None) -> bool:
         if not 0.1 <= duration <= 10.0:
             raise ValueError('beep duration must be between 0.1 and 10.0 seconds')
+        if audio_id < 0:
+            raise ValueError('audio_id must be >= 0')
+        if volume is not None and not 1 <= volume <= 100:
+            raise ValueError('volume must be between 1 and 100')
         if self._stop.is_set():
             return False
         with self._lock:
-            self._duration = duration
+            self._beep_params = (duration, audio_id, volume)
         self._requested.set()
         return True
 
@@ -251,10 +325,10 @@ class CameraBeeper:
                 return
             self._requested.clear()
             with self._lock:
-                duration = self._duration
+                duration, audio_id, volume = self._beep_params
             try:
-                self._client.beep(duration, self._stop)
-                LOG.info('Camera beep emitted (%.1fs)', duration)
+                self._client.beep(duration, self._stop, audio_id=audio_id, volume=volume)
+                LOG.info('Camera beep emitted (id=%d, %.1fs, vol=%s)', audio_id, duration, volume)
             except Exception as exc:
                 LOG.warning('Camera beep failed (%s): %s', type(exc).__name__, exc)
 
@@ -310,7 +384,7 @@ class PtzController:
         self._manual_step = max(MIN_MOTOR_STEP, min(MAX_MANUAL_STEP, settings.manual_step))
         self._busy = threading.Event()
         self._beep_requested = threading.Event()
-        self._beep_duration = 1.0
+        self._beep_params: Tuple[float, int, Optional[int]] = (0.4, 1, 30)
         self._state_lock = threading.Lock()
         self._move_done_at = 0.0
         self._locked_id: Optional[int] = None
@@ -337,14 +411,18 @@ class PtzController:
     def supports_beep(self) -> bool:
         return bool(getattr(self._client, 'supports_beep', False))
 
-    def trigger_beep(self, duration: float) -> bool:
+    def trigger_beep(self, duration: float, audio_id: int = 1, volume: Optional[int] = None) -> bool:
         '''Queue a short audio beep pulse on the existing pytapo worker thread.'''
         if not 0.1 <= duration <= 10.0:
             raise ValueError('beep duration must be between 0.1 and 10.0 seconds')
+        if audio_id < 0:
+            raise ValueError('audio_id must be >= 0')
+        if volume is not None and not 1 <= volume <= 100:
+            raise ValueError('volume must be between 1 and 100')
         if not self.supports_beep or self._stop.is_set():
             return False
         with self._state_lock:
-            self._beep_duration = duration
+            self._beep_params = (duration, audio_id, volume)
         self._beep_requested.set()
         return True
 
@@ -483,13 +561,13 @@ class PtzController:
         if not self.supports_beep:
             return
         with self._state_lock:
-            duration = self._beep_duration
+            duration, audio_id, volume = self._beep_params
         if self._worker_moving:
             self._client.stop()
             self._worker_moving = False
         try:
-            self._client.beep(duration, self._stop)
-            LOG.info('Camera beep emitted (%.1fs)', duration)
+            self._client.beep(duration, self._stop, audio_id=audio_id, volume=volume)
+            LOG.info('Camera beep emitted (id=%d, %.1fs, vol=%s)', audio_id, duration, volume)
         except Exception as exc:
             LOG.warning('Camera beep failed (%s): %s', type(exc).__name__, exc)
 

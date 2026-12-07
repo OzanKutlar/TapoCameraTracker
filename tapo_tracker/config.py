@@ -47,6 +47,8 @@ class NotificationSettings:
     sound: bool
     camera_beep: bool
     camera_beep_duration: float
+    camera_beep_audio_id: int
+    camera_beep_volume: int
 
 
 @dataclass(frozen=True)
@@ -174,7 +176,9 @@ def load_notification_settings() -> NotificationSettings:
         confirm_frames=int(_read_number('NOTIFY_CONFIRM_FRAMES', '2', 1, 30)),
         sound=_read_bool('NOTIFY_SOUND', True),
         camera_beep=_read_bool('CAMERA_BEEP_ENABLED', True),
-        camera_beep_duration=_read_number('CAMERA_BEEP_DURATION', '1.0', 0.2, 5.0),
+        camera_beep_duration=_read_number('CAMERA_BEEP_DURATION', '0.4', 0.1, 5.0),
+        camera_beep_audio_id=int(_read_number('CAMERA_BEEP_AUDIO_ID', '1', 0, 20)),
+        camera_beep_volume=int(_read_number('CAMERA_BEEP_VOLUME', '30', 1, 100)),
     )
 
 

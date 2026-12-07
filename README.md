@@ -71,5 +71,7 @@ New sightings are appended to `logs/events.csv` (timestamp, label, track_id).
 | NOTIFY_ABSENCE_SECONDS | 15 | Seconds target must be out of view before re-arming entry alerts |
 | NOTIFY_CONFIRM_FRAMES | 2 | Consecutive frames required before sending an alert |
 | NOTIFY_SOUND | true | Play notification sound with desktop alerts |
-| CAMERA_BEEP_ENABLED | true | Pulse the Tapo camera speaker/alarm when a target pet enters range (requires `pytapo` / `PTZ_CLOUD_PASSWORD`) |
-| CAMERA_BEEP_DURATION | 1.0 | Duration in seconds of the camera beep pulse (`0.2`–`5.0`) |
+| CAMERA_BEEP_ENABLED | true | Pulse the Tapo camera speaker/tone when a target pet enters range (requires `pytapo` / `PTZ_CLOUD_PASSWORD`) |
+| CAMERA_BEEP_DURATION | 0.4 | Duration in seconds of the camera beep pulse (`0.1`–`5.0`) |
+| CAMERA_BEEP_AUDIO_ID | 1 | Camera audio ID (`0` = siren, `1` = tone/beep, or custom clip recorded in the Tapo app) |
+| CAMERA_BEEP_VOLUME | 30 | Temporary speaker volume (`1`–`100`) during the beep (restored afterward) |

@@ -93,8 +93,10 @@ def _start_camera_beeper(
     if not config.notifications.camera_beep:
         return None, None
     duration = config.notifications.camera_beep_duration
+    audio_id = config.notifications.camera_beep_audio_id
+    volume = config.notifications.camera_beep_volume
     if ptz is not None and ptz.supports_beep:
-        return None, lambda: ptz.trigger_beep(duration)
+        return None, lambda: ptz.trigger_beep(duration, audio_id=audio_id, volume=volume)
     user, password, cloud_password = load_pytapo_beep_credentials()
     if not password:
         LOG.warning('Camera beep requires PTZ_PROTOCOL=pytapo or PTZ_CLOUD_PASSWORD; continuing with desktop alerts only')
@@ -105,7 +107,7 @@ def _start_camera_beeper(
         LOG.error('%s', exc)
         LOG.warning('Continuing without camera beep')
         return None, None
-    return beeper, lambda: beeper.trigger_beep(duration)
+    return beeper, lambda: beeper.trigger_beep(duration, audio_id=audio_id, volume=volume)
 
 
 def _start_notifier(

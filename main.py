@@ -44,8 +44,22 @@ def _run_test_beep() -> int:
     if not password:
         raise ValueError('PTZ_CLOUD_PASSWORD must be set in .env to test camera beep')
     settings = load_notification_settings()
-    logging.info('Sending %.1fs test beep to camera at %s...', settings.camera_beep_duration, host)
-    test_camera_beep(host, user, password, cloud_password, settings.camera_beep_duration)
+    logging.info(
+        'Sending %.1fs test beep (audio_id=%d, volume=%d) to camera at %s...',
+        settings.camera_beep_duration,
+        settings.camera_beep_audio_id,
+        settings.camera_beep_volume,
+        host,
+    )
+    test_camera_beep(
+        host,
+        user,
+        password,
+        cloud_password,
+        settings.camera_beep_duration,
+        audio_id=settings.camera_beep_audio_id,
+        volume=settings.camera_beep_volume,
+    )
     logging.info('Camera test beep completed')
     return 0
 
