@@ -197,11 +197,15 @@ class OnvifPtzClient:
         except ET.ParseError as exc:
             raise RuntimeError(f'ONVIF invalid XML (HTTP {response.status_code})') from exc
 
-    def move(self, pan: int, tilt: int, stop_event: threading.Event) -> None:
-        '''Pulse pan/tilt via ContinuousMove then Stop.'''
-        if pan == 0 and tilt == 0:
+    supports_continuous = True
+
+    def start_move(self, vx: float, vy: float) -> None:
+        '''Start or update continuous pan/tilt velocity in [-1.0, 1.0].'''
+        vx = max(-1.0, min(1.0, vx))
+        vy = max(-1.0, min(1.0, vy))
+        if vx == 0.0 and vy == 0.0:
+            self.stop()
             return
-        vx, vy, duration = _velocity_and_duration(pan, tilt)
         body = (
             '<tptz:ContinuousMove xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl" '
             'xmlns:tt="http://www.onvif.org/ver10/schema">'
@@ -210,12 +214,9 @@ class OnvifPtzClient:
             '</tptz:ContinuousMove>'
         )
         self._post(self._ptz_url, body)
-        try:
-            stop_event.wait(duration)
-        finally:
-            self._stop_motor()
 
-    def _stop_motor(self) -> None:
+    def stop(self) -> None:
+        '''Stop pan/tilt movement immediately.'''
         body = (
             '<tptz:Stop xmlns:tptz="http://www.onvif.org/ver20/ptz/wsdl">'
             f'<tptz:ProfileToken>{escape(self._token)}</tptz:ProfileToken>'
@@ -226,6 +227,17 @@ class OnvifPtzClient:
             self._post(self._ptz_url, body)
         except Exception as exc:
             LOG.warning('ONVIF Stop failed: %s', exc)
+
+    def move(self, pan: int, tilt: int, stop_event: threading.Event) -> None:
+        '''Pulse pan/tilt via ContinuousMove then Stop.'''
+        if pan == 0 and tilt == 0:
+            return
+        vx, vy, duration = _velocity_and_duration(pan, tilt)
+        self.start_move(vx, vy)
+        try:
+            stop_event.wait(duration)
+        finally:
+            self.stop()
 
     def close(self) -> None:
         '''Close the underlying HTTP session.'''

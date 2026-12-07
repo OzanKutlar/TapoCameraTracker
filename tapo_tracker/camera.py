@@ -19,7 +19,10 @@ def configure_ffmpeg(transport: str) -> None:
     '''Ask the OpenCV FFmpeg backend for minimal buffering. Must run before opening.'''
     if transport not in ('tcp', 'udp'):
         raise ValueError('transport must be tcp or udp')
-    os.environ[FFMPEG_OPTIONS_ENV] = f'rtsp_transport;{transport}|fflags;nobuffer|flags;low_delay|max_delay;0|reorder_queue_size;0'
+    os.environ[FFMPEG_OPTIONS_ENV] = (
+        f'rtsp_transport;{transport}|fflags;nobuffer|flags;low_delay|max_delay;0'
+        '|reorder_queue_size;0|probesize;32768|analyzeduration;0'
+    )
 
 
 def open_capture(url: str, attempts: int) -> cv2.VideoCapture:

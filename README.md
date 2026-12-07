@@ -34,7 +34,7 @@ New sightings are appended to `logs/events.csv` (timestamp, label, track_id).
 | RTSP_TRANSPORT | tcp | tcp = reliable, udp = lowest latency |
 | YOLO_MODEL | yolov8n.pt | Any Ultralytics detection model |
 | YOLO_DEVICE | auto | auto, cpu or cuda |
-| INFERENCE_SIZE | 480 | YOLO input size (multiple of 32; smaller = faster) |
+| INFERENCE_SIZE | 320 | YOLO input size (multiple of 32; smaller = faster) |
 | DETECTION_CONFIDENCE | 0.45 | Minimum detection confidence |
 | MAX_FRAMES | 10000000 | Upper bound on processed frames |
 | RECONNECT_ATTEMPTS | 5 | Bounded RTSP reconnect attempts |
@@ -43,9 +43,11 @@ New sightings are appended to `logs/events.csv` (timestamp, label, track_id).
 | PTZ_PROTOCOL | onvif | `onvif` (port 2020, camera account) or `pytapo` (port 443) |
 | ONVIF_PORT | 2020 | Tapo ONVIF port |
 | PTZ_CLOUD_PASSWORD | (empty) | TP-Link ID password (only if `PTZ_PROTOCOL=pytapo`) |
-| PTZ_DEAD_ZONE | 0.2 | Allowed off-centre drift before moving |
-| PTZ_GAIN | 25 | Step size per half-frame offset |
-| PTZ_COOLDOWN | 0.8 | Settle seconds after each move finishes |
+| PTZ_CONTINUOUS | true (onvif) | Smooth continuous ONVIF velocity vs discrete pulses |
+| PTZ_DEAD_ZONE | 0.15 | Allowed off-centre drift before moving |
+| PTZ_GAIN | 25 | Speed / step gain (lower if it overshoots) |
+| PTZ_COOLDOWN | 0.35 | Settle seconds after each step (step mode / pytapo) |
+| PTZ_LEAD_SECONDS | 0.25 | Velocity lookahead to compensate for RTSP delay |
 | PTZ_INVERT_X / PTZ_INVERT_Y | false | Flip if the camera moves the wrong way |
 
 ## Tuning

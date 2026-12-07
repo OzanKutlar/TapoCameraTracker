@@ -18,6 +18,7 @@ class PtzSettings:
 
     enabled: bool
     protocol: str
+    continuous: bool
     onvif_port: int
     host: str
     user: str
@@ -26,6 +27,7 @@ class PtzSettings:
     dead_zone: float
     gain: float
     cooldown: float
+    lead_seconds: float
     invert_x: bool
     invert_y: bool
 
@@ -93,7 +95,7 @@ def _read_choice(name: str, default: str, choices: Tuple[str, ...]) -> str:
 
 def _read_inference_size() -> int:
     '''Read the YOLO input size; must be a multiple of 32.'''
-    size = int(_read_number('INFERENCE_SIZE', '480', 160, 1280))
+    size = int(_read_number('INFERENCE_SIZE', '320', 160, 1280))
     if size % 32 != 0:
         raise ValueError('INFERENCE_SIZE must be a multiple of 32')
     return size
@@ -119,14 +121,16 @@ def load_ptz_settings(host: str) -> PtzSettings:
     return PtzSettings(
         enabled=enabled,
         protocol=protocol,
+        continuous=_read_bool('PTZ_CONTINUOUS', protocol == 'onvif'),
         onvif_port=int(_read_number('ONVIF_PORT', '2020', 1, 65535)),
         host=host,
         user=user,
         password=password,
         cloud_password=cloud_password,
-        dead_zone=_read_number('PTZ_DEAD_ZONE', '0.2', 0.05, 0.9),
+        dead_zone=_read_number('PTZ_DEAD_ZONE', '0.15', 0.05, 0.9),
         gain=_read_number('PTZ_GAIN', '25', 1, 90),
-        cooldown=_read_number('PTZ_COOLDOWN', '0.8', 0.2, 10),
+        cooldown=_read_number('PTZ_COOLDOWN', '0.35', 0.1, 10),
+        lead_seconds=_read_number('PTZ_LEAD_SECONDS', '0.25', 0.0, 1.0),
         invert_x=_read_bool('PTZ_INVERT_X', False),
         invert_y=_read_bool('PTZ_INVERT_Y', False),
     )
