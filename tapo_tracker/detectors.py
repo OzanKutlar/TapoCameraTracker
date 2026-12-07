@@ -1,7 +1,8 @@
-'''Open source pet detector and tracker: YOLOv8 + ByteTrack.'''
+'''Open source YOLO + ByteTrack detector (displays all objects; marks pets as targets).'''
 import logging
 from dataclasses import dataclass
-from typing import List, Sequence, Tuple
+from pathlib import Path
+from typing import List, Sequence, Set, Tuple
 
 import numpy as np
 from ultralytics import YOLO
@@ -10,6 +11,7 @@ Box = Tuple[int, int, int, int]
 COCO_LABELS = {14: 'bird', 15: 'cat', 16: 'dog'}
 NO_TRACK_ID = -1
 VALID_DEVICES = ('auto', 'cpu', 'cuda')
+TRACKER_CONFIG = str(Path(__file__).resolve().parent / 'pet_bytetrack.yaml')
 LOG = logging.getLogger(__name__)
 
 
@@ -74,16 +76,17 @@ def select_device(requested: str) -> str:
 
 @dataclass(frozen=True)
 class Detection:
-    '''A tracked pet in pixel coordinates (x1, y1, x2, y2).'''
+    '''A detected/tracked object in pixel coordinates (x1, y1, x2, y2).'''
 
     label: str
     box: Box
     confidence: float
     track_id: int
+    is_target: bool = True
 
 
 class ObjectTracker:
-    '''Detects and tracks pets (cats, dogs, birds) with YOLOv8 + ByteTrack.'''
+    '''Detects all COCO objects in one pass and flags target pets for PTZ and logging.'''
 
     def __init__(
         self,
@@ -108,15 +111,15 @@ class ObjectTracker:
         self._confidence = confidence
         self._device = select_device(device)
         self._imgsz = inference_size
-        self._classes = list(classes)
+        self._target_classes: Set[int] = set(classes)
         self._warmup(device)
-        LOG.info('Using device %s for pets: %s', self._device, ', '.join(COCO_LABELS[c] for c in self._classes))
+        LOG.info('Using device %s; PTZ pet targets: %s', self._device, ', '.join(COCO_LABELS[c] for c in classes))
 
     def _warmup(self, requested_device: str) -> None:
         '''Warm up the model and fall back to CPU in auto mode if CUDA fails.'''
         dummy = np.zeros((64, 64, 3), dtype=np.uint8)
         try:
-            self._model.predict(dummy, imgsz=64, device=self._device, half=self._device.startswith('cuda'), verbose=False)
+            self._model.predict(dummy, imgsz=64, device=self._device, verbose=False)
         except (RuntimeError, NotImplementedError) as exc:
             if requested_device != 'auto' or self._device == 'cpu':
                 raise RuntimeError(f'YOLO warmup failed on {self._device}: {exc}') from exc
@@ -124,34 +127,32 @@ class ObjectTracker:
             self._device = 'cpu'
 
     def track(self, frame: np.ndarray) -> List[Detection]:
-        '''Run pet tracking on a single BGR frame.'''
+        '''Detect and track all COCO objects on one BGR frame.'''
         if frame is None or frame.size == 0:
             raise ValueError('frame must be a non-empty image')
         results = self._model.track(
             frame,
             persist=True,
             conf=self._confidence,
-            classes=self._classes,
-            tracker='bytetrack.yaml',
+            tracker=TRACKER_CONFIG,
             device=self._device,
             imgsz=self._imgsz,
-            half=self._device.startswith('cuda'),
             verbose=False,
         )
-        return _to_detections(results[0]) if results else []
+        return _to_detections(results[0], self._target_classes) if results else []
 
 
-def _to_detections(result) -> List[Detection]:
-    '''Convert an Ultralytics result into Detection objects.'''
+def _to_detections(result, target_classes: Set[int]) -> List[Detection]:
+    '''Convert an Ultralytics result into Detection objects with pet target flags.'''
     boxes = result.boxes
     if boxes is None or len(boxes) == 0:
         return []
+    names = result.names or {}
     count = len(boxes)
     ids = boxes.id.int().tolist() if boxes.id is not None else [NO_TRACK_ID] * count
     rows = zip(boxes.xyxy.int().tolist(), boxes.cls.int().tolist(), boxes.conf.tolist(), ids)
     detections = []
     for xyxy, cls, conf, track_id in rows:
-        label = COCO_LABELS.get(cls)
-        if label is not None:
-            detections.append(Detection(label, tuple(xyxy), float(conf), int(track_id)))
+        label = COCO_LABELS.get(cls, str(names.get(cls, cls)))
+        detections.append(Detection(label, tuple(xyxy), float(conf), int(track_id), cls in target_classes))
     return detections

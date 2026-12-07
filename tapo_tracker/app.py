@@ -15,7 +15,7 @@ from .ptz import PtzController
 from .renderer import render
 
 LOG = logging.getLogger(__name__)
-WINDOW_NAME = 'Tapo Pet Tracker (p=pause PTZ, q=quit)'
+WINDOW_NAME = 'Tapo Pet Tracker (p=pause, a=all objects, q=quit)'
 FRAME_TIMEOUT_SECONDS = 2.0
 
 
@@ -42,6 +42,7 @@ class Pipeline:
     events: EventLog
     ptz: Optional[PtzController]
     fps: _FpsMeter = field(default_factory=_FpsMeter)
+    show_all: bool = True
 
 
 def _start_ptz(config: AppConfig) -> Optional[PtzController]:
@@ -57,7 +58,7 @@ def _start_ptz(config: AppConfig) -> Optional[PtzController]:
 
 
 def build_pipeline(config: AppConfig) -> Pipeline:
-    '''Create the pet tracker, event log, and optional PTZ controller.'''
+    '''Create the detector, event log, and optional PTZ controller.'''
     return Pipeline(
         objects=ObjectTracker(
             config.model_path,
@@ -72,20 +73,26 @@ def build_pipeline(config: AppConfig) -> Pipeline:
 
 
 def process_frame(frame: np.ndarray, pipeline: Pipeline, show_window: bool) -> bool:
-    '''Run pet detection, PTZ and rendering on one frame. Returns False on quit.'''
+    '''Run detection, pet PTZ tracking and rendering on one frame. Returns False on quit.'''
     detections = pipeline.objects.track(frame)
-    locked_box = pipeline.ptz.update(detections, frame.shape) if pipeline.ptz is not None else None
-    for det in detections:
-        pipeline.events.record(det.label, det.track_id)
+    pets = [d for d in detections if d.is_target]
+    locked_box = pipeline.ptz.update(pets, frame.shape) if pipeline.ptz is not None else None
+    for pet in pets:
+        pipeline.events.record(pet.label, pet.track_id)
     if not show_window:
         return True
     ptz_label = pipeline.ptz.status_label if pipeline.ptz is not None else 'PTZ: OFF'
-    hud = f'{pipeline.fps.tick():.1f} FPS | {ptz_label} | p=pause q=quit'
+    view_tag = 'ALL' if pipeline.show_all else 'PETS'
+    hud = f'{pipeline.fps.tick():.1f} FPS | {ptz_label} | {view_tag} | p=pause a=all q=quit'
     dead_zone = pipeline.ptz.dead_zone if pipeline.ptz is not None else None
-    cv2.imshow(WINDOW_NAME, render(frame.copy(), detections, locked_box, dead_zone, hud))
+    visible = detections if pipeline.show_all else pets
+    cv2.imshow(WINDOW_NAME, render(frame.copy(), visible, locked_box, dead_zone, hud))
     key = cv2.waitKey(1) & 0xFF
     if key == ord('p') and pipeline.ptz is not None:
         pipeline.ptz.toggle()
+    elif key == ord('a'):
+        pipeline.show_all = not pipeline.show_all
+        LOG.info('Showing %s boxes', 'all object' if pipeline.show_all else 'pet-only')
     return key != ord('q')
 
 
