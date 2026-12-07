@@ -126,7 +126,7 @@ def load_ptz_settings(host: str) -> PtzSettings:
         cloud_password=cloud_password,
         dead_zone=_read_number('PTZ_DEAD_ZONE', '0.2', 0.05, 0.9),
         gain=_read_number('PTZ_GAIN', '25', 1, 90),
-        cooldown=_read_number('PTZ_COOLDOWN', '1.2', 0.2, 10),
+        cooldown=_read_number('PTZ_COOLDOWN', '0.8', 0.2, 10),
         invert_x=_read_bool('PTZ_INVERT_X', False),
         invert_y=_read_bool('PTZ_INVERT_Y', False),
     )

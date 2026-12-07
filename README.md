@@ -19,7 +19,7 @@ Faces are detected and tracked anonymously. No identity recognition is performed
 
 ## Run
 ```bash
-python main.py             # with preview window (press q to quit)
+python main.py             # with preview window (p=pause PTZ, q=quit)
 python main.py --headless  # no window, logging only
 ```
 
@@ -45,7 +45,7 @@ New sightings are appended to `logs/events.csv` (timestamp, label, track_id).
 | PTZ_CLOUD_PASSWORD | (empty) | TP-Link ID password (only if `PTZ_PROTOCOL=pytapo`) |
 | PTZ_DEAD_ZONE | 0.2 | Allowed off-centre drift before moving |
 | PTZ_GAIN | 25 | Step size per half-frame offset |
-| PTZ_COOLDOWN | 1.2 | Seconds between moves |
+| PTZ_COOLDOWN | 0.8 | Settle seconds after each move finishes |
 | PTZ_INVERT_X / PTZ_INVERT_Y | false | Flip if the camera moves the wrong way |
 
 ## Tuning

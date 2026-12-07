@@ -123,19 +123,22 @@ class FaceDetector:
             raise RuntimeError(f'Could not load face cascade from {path}')
 
     def detect(self, frame: np.ndarray, person_boxes: Sequence[Box]) -> List[Box]:
-        '''Return face boxes in full-frame coordinates.'''
+        '''Return face boxes in full-frame coordinates (converts only person ROIs).'''
         if frame is None or frame.size == 0:
             raise ValueError('frame must be a non-empty image')
-        gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
+        if not person_boxes:
+            return []
         faces: List[Box] = []
         for box in person_boxes:
-            faces.extend(self._detect_in_region(gray, box))
+            faces.extend(self._detect_in_region(frame, box))
         return faces
 
-    def _detect_in_region(self, gray: np.ndarray, box: Box) -> List[Box]:
+    def _detect_in_region(self, frame: np.ndarray, box: Box) -> List[Box]:
+        height, width = frame.shape[:2]
         x1, y1 = max(box[0], 0), max(box[1], 0)
-        roi = gray[y1:box[3], x1:box[2]]
-        if roi.size == 0:
+        x2, y2 = min(box[2], width), min(box[3], height)
+        if x2 <= x1 or y2 <= y1:
             return []
-        found = self._cascade.detectMultiScale(roi, scaleFactor=1.1, minNeighbors=5, minSize=(24, 24))
+        gray_roi = cv2.cvtColor(frame[y1:y2, x1:x2], cv2.COLOR_BGR2GRAY)
+        found = self._cascade.detectMultiScale(gray_roi, scaleFactor=1.1, minNeighbors=5, minSize=(24, 24))
         return [(x1 + fx, y1 + fy, x1 + fx + fw, y1 + fy + fh) for (fx, fy, fw, fh) in found]
