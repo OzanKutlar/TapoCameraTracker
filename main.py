@@ -10,7 +10,7 @@ from tapo_tracker.config import load_config
 
 
 def parse_args() -> argparse.Namespace:
-    parser = argparse.ArgumentParser(description='Track faces, people and pets on a Tapo camera.')
+    parser = argparse.ArgumentParser(description='Track pets (cats, dogs, birds) on a Tapo camera.')
     parser.add_argument('--headless', action='store_true', help='Run without a preview window')
     return parser.parse_args()
 

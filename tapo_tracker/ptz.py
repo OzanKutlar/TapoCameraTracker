@@ -10,7 +10,7 @@ from .detectors import Box, Detection
 from .onvif_ptz import OnvifPtzClient
 
 LOG = logging.getLogger(__name__)
-TARGET_PRIORITY = ('person', 'cat', 'dog')
+TARGET_PRIORITY = ('cat', 'dog', 'bird')
 MAX_COMMANDS = 10 ** 9
 QUEUE_POLL_SECONDS = 0.15
 JOIN_TIMEOUT_SECONDS = 5.0
@@ -31,12 +31,6 @@ def _box_area(box: Box) -> int:
     return max(0, box[2] - box[0]) * max(0, box[3] - box[1])
 
 
-def _center_inside(inner: Box, outer: Box) -> bool:
-    cx = (inner[0] + inner[2]) / 2
-    cy = (inner[1] + inner[3]) / 2
-    return outer[0] <= cx <= outer[2] and outer[1] <= cy <= outer[3]
-
-
 def _clamp_int(value: int, limit: int) -> int:
     return max(-limit, min(limit, value))
 
@@ -55,7 +49,7 @@ def _normalized_offset(box: Box, frame_shape: Tuple[int, ...]) -> Tuple[float, f
 
 
 def choose_target(detections: Sequence[Detection], locked_id: Optional[int]) -> Optional[Detection]:
-    '''Keep the locked track if visible, else the largest person, cat, then dog.'''
+    '''Keep the locked pet if visible, else the largest cat, dog, then bird.'''
     if locked_id is not None:
         for detection in detections:
             if detection.track_id == locked_id:
@@ -65,14 +59,6 @@ def choose_target(detections: Sequence[Detection], locked_id: Optional[int]) -> 
         if candidates:
             return max(candidates, key=lambda d: _box_area(d.box))
     return None
-
-
-def _aim_box(target: Detection, faces: Sequence[Box]) -> Box:
-    '''Aim at a detected face inside a tracked person when visible; else the full box.'''
-    if target.label != 'person' or not faces:
-        return target.box
-    inside = [f for f in faces if _center_inside(f, target.box)]
-    return max(inside, key=_box_area) if inside else target.box
 
 
 def _snap_step(raw: int, limit: int) -> int:
@@ -254,8 +240,8 @@ class PtzController:
             self._request_stop()
             LOG.info('PTZ paused')
 
-    def update(self, detections: Sequence[Detection], faces: Sequence[Box], frame_shape: Tuple[int, ...]) -> Optional[Box]:
-        '''Track the target, queue movement, and return the active aim box.'''
+    def update(self, detections: Sequence[Detection], frame_shape: Tuple[int, ...]) -> Optional[Box]:
+        '''Track the target pet, queue movement, and return its bounding box.'''
         now = time.monotonic()
         target = choose_target(detections, self._locked_id)
         self._locked_id = target.track_id if target is not None and target.track_id >= 0 else None
@@ -265,16 +251,15 @@ class PtzController:
                 self._request_stop()
             return None
         self._last_seen_at = now
-        aim_box = _aim_box(target, faces)
         if self._paused.is_set():
-            return aim_box
-        off_x, off_y = _normalized_offset(aim_box, frame_shape)
+            return target.box
+        off_x, off_y = _normalized_offset(target.box, frame_shape)
         pred_x, pred_y = self._lead.predict(self._locked_id, off_x, off_y, now)
         if self._continuous:
             self._update_continuous(pred_x, pred_y, now)
         else:
             self._update_step(pred_x, pred_y)
-        return aim_box
+        return target.box
 
     def _update_continuous(self, pred_x: float, pred_y: float, now: float) -> None:
         vx, vy = compute_velocity(pred_x, pred_y, self._settings)

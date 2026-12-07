@@ -8,6 +8,7 @@ VALID_STREAMS = ('stream1', 'stream2')
 VALID_TRANSPORTS = ('tcp', 'udp')
 VALID_DEVICES = ('auto', 'cpu', 'cuda')
 VALID_PTZ_PROTOCOLS = ('onvif', 'pytapo')
+PET_CLASS_IDS = {'cat': 15, 'dog': 16, 'bird': 14}
 TRUE_VALUES = ('1', 'true', 'yes', 'on')
 FALSE_VALUES = ('0', 'false', 'no', 'off')
 
@@ -42,6 +43,7 @@ class AppConfig:
     device: str
     inference_size: int
     confidence: float
+    target_classes: Tuple[int, ...]
     max_frames: int
     reconnect_attempts: int
     show_window: bool
@@ -93,9 +95,27 @@ def _read_choice(name: str, default: str, choices: Tuple[str, ...]) -> str:
     return value
 
 
+def _read_pet_classes() -> Tuple[int, ...]:
+    '''Read comma-separated pet class names (cat, dog, bird) as COCO class IDs.'''
+    raw = os.getenv('TRACK_CLASSES', 'cat,dog,bird')
+    ids = []
+    for part in raw.split(','):
+        name = part.strip().lower()
+        if not name:
+            continue
+        if name not in PET_CLASS_IDS:
+            raise ValueError(f'Unknown pet class {name!r}; allowed: {tuple(PET_CLASS_IDS)}')
+        class_id = PET_CLASS_IDS[name]
+        if class_id not in ids:
+            ids.append(class_id)
+    if not ids:
+        raise ValueError('TRACK_CLASSES must contain at least one pet class')
+    return tuple(ids)
+
+
 def _read_inference_size() -> int:
     '''Read the YOLO input size; must be a multiple of 32.'''
-    size = int(_read_number('INFERENCE_SIZE', '320', 160, 1280))
+    size = int(_read_number('INFERENCE_SIZE', '480', 160, 1280))
     if size % 32 != 0:
         raise ValueError('INFERENCE_SIZE must be a multiple of 32')
     return size
@@ -113,7 +133,7 @@ def _resolve_ptz_credentials(protocol: str, cloud_password: str) -> Tuple[str, s
 def load_ptz_settings(host: str) -> PtzSettings:
     '''Read pan/tilt settings. ONVIF uses TAPO_USER/TAPO_PASSWORD; pytapo uses admin + cloud password.'''
     enabled = _read_bool('PTZ_ENABLED', True)
-    protocol = _read_choice('PTZ_PROTOCOL', 'onvif', VALID_PTZ_PROTOCOLS)
+    protocol = _read_choice('PTZ_PROTOCOL', 'pytapo', VALID_PTZ_PROTOCOLS)
     cloud_password = os.getenv('PTZ_CLOUD_PASSWORD', '')
     user, password = _resolve_ptz_credentials(protocol, cloud_password)
     if enabled and (not user or not password):
@@ -151,7 +171,8 @@ def load_config(show_window: bool) -> AppConfig:
         model_path=os.getenv('YOLO_MODEL', 'yolov8n.pt'),
         device=_read_choice('YOLO_DEVICE', 'auto', VALID_DEVICES),
         inference_size=_read_inference_size(),
-        confidence=_read_number('DETECTION_CONFIDENCE', '0.45', 0.05, 0.95),
+        confidence=_read_number('DETECTION_CONFIDENCE', '0.35', 0.05, 0.95),
+        target_classes=_read_pet_classes(),
         max_frames=int(_read_number('MAX_FRAMES', '10000000', 1, 1e9)),
         reconnect_attempts=int(_read_number('RECONNECT_ATTEMPTS', '5', 1, 50)),
         show_window=show_window,

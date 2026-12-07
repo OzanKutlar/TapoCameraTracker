@@ -9,14 +9,13 @@ import numpy as np
 
 from .camera import CameraStream
 from .config import AppConfig
-from .detectors import FaceDetector, ObjectTracker
+from .detectors import ObjectTracker
 from .events import EventLog
-from .face_tracker import FaceTracker
 from .ptz import PtzController
 from .renderer import render
 
 LOG = logging.getLogger(__name__)
-WINDOW_NAME = 'Tapo Tracker (p=pause PTZ, q=quit)'
+WINDOW_NAME = 'Tapo Pet Tracker (p=pause PTZ, q=quit)'
 FRAME_TIMEOUT_SECONDS = 2.0
 
 
@@ -40,8 +39,6 @@ class Pipeline:
     '''Bundles the stateful components used per frame.'''
 
     objects: ObjectTracker
-    faces: FaceDetector
-    face_tracks: FaceTracker
     events: EventLog
     ptz: Optional[PtzController]
     fps: _FpsMeter = field(default_factory=_FpsMeter)
@@ -60,32 +57,32 @@ def _start_ptz(config: AppConfig) -> Optional[PtzController]:
 
 
 def build_pipeline(config: AppConfig) -> Pipeline:
-    '''Create all detectors, trackers and the optional PTZ controller.'''
+    '''Create the pet tracker, event log, and optional PTZ controller.'''
     return Pipeline(
-        objects=ObjectTracker(config.model_path, config.confidence, config.device, config.inference_size),
-        faces=FaceDetector(),
-        face_tracks=FaceTracker(),
+        objects=ObjectTracker(
+            config.model_path,
+            config.confidence,
+            config.device,
+            config.inference_size,
+            config.target_classes,
+        ),
         events=EventLog(config.log_path),
         ptz=_start_ptz(config),
     )
 
 
 def process_frame(frame: np.ndarray, pipeline: Pipeline, show_window: bool) -> bool:
-    '''Run detection, face tracking, PTZ and rendering on one frame. Returns False on quit.'''
+    '''Run pet detection, PTZ and rendering on one frame. Returns False on quit.'''
     detections = pipeline.objects.track(frame)
-    person_boxes = [d.box for d in detections if d.label == 'person']
-    faces = pipeline.face_tracks.update(pipeline.faces.detect(frame, person_boxes))
-    locked_box = pipeline.ptz.update(detections, list(faces.values()), frame.shape) if pipeline.ptz is not None else None
+    locked_box = pipeline.ptz.update(detections, frame.shape) if pipeline.ptz is not None else None
     for det in detections:
         pipeline.events.record(det.label, det.track_id)
-    for face_id in faces:
-        pipeline.events.record('face', face_id)
     if not show_window:
         return True
     ptz_label = pipeline.ptz.status_label if pipeline.ptz is not None else 'PTZ: OFF'
     hud = f'{pipeline.fps.tick():.1f} FPS | {ptz_label} | p=pause q=quit'
     dead_zone = pipeline.ptz.dead_zone if pipeline.ptz is not None else None
-    cv2.imshow(WINDOW_NAME, render(frame.copy(), detections, faces, locked_box, dead_zone, hud))
+    cv2.imshow(WINDOW_NAME, render(frame.copy(), detections, locked_box, dead_zone, hud))
     key = cv2.waitKey(1) & 0xFF
     if key == ord('p') and pipeline.ptz is not None:
         pipeline.ptz.toggle()

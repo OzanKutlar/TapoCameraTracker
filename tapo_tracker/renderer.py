@@ -1,4 +1,4 @@
-'''Drawing helpers for the preview window.'''
+'''Drawing helpers for the pet tracker preview window.'''
 from typing import Dict, List, Optional, Tuple
 
 import cv2
@@ -8,10 +8,9 @@ from .detectors import Box, Detection
 
 Color = Tuple[int, int, int]
 COLORS: Dict[str, Color] = {
-    'person': (0, 200, 0),
     'cat': (255, 140, 0),
-    'dog': (0, 140, 255),
-    'face': (0, 0, 255),
+    'dog': (0, 165, 255),
+    'bird': (0, 220, 120),
 }
 DEFAULT_COLOR: Color = (255, 255, 255)
 TARGET_COLOR: Color = (0, 255, 255)
@@ -51,20 +50,17 @@ def draw_hud(frame: np.ndarray, text: str) -> None:
 def render(
     frame: np.ndarray,
     detections: List[Detection],
-    faces: Dict[int, Box],
     locked_box: Optional[Box] = None,
     dead_zone: Optional[float] = None,
     hud_text: str = '',
 ) -> np.ndarray:
-    '''Annotate a frame with tracked objects, faces, PTZ target and HUD.'''
+    '''Annotate a frame with tracked pets, PTZ target and HUD.'''
     if dead_zone is not None and 0.0 < dead_zone < 1.0:
         draw_dead_zone(frame, dead_zone)
     for det in detections:
         suffix = f' #{det.track_id}' if det.track_id >= 0 else ''
         text = f'{det.label}{suffix} {det.confidence:.2f}'
         draw_box(frame, det.box, text, COLORS.get(det.label, DEFAULT_COLOR))
-    for face_id, box in faces.items():
-        draw_box(frame, box, f'face #{face_id}', COLORS['face'])
     if locked_box is not None:
         draw_target_crosshair(frame, locked_box)
     if hud_text:
