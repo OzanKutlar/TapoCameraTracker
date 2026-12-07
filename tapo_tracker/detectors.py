@@ -12,7 +12,17 @@ COCO_LABELS = {14: 'bird', 15: 'cat', 16: 'dog'}
 NO_TRACK_ID = -1
 VALID_DEVICES = ('auto', 'cpu', 'cuda')
 TRACKER_CONFIG = str(Path(__file__).resolve().parent / 'pet_bytetrack.yaml')
+FALLBACK_TRACKER_CONFIG = 'bytetrack.yaml'
 LOG = logging.getLogger(__name__)
+
+
+def _resolve_tracker_config(config_path: str = TRACKER_CONFIG) -> str:
+    '''Return the custom ByteTrack config if present, else fall back to Ultralytics default.'''
+    path = Path(config_path)
+    if path.is_file():
+        return str(path)
+    LOG.warning('Tracker config %s not found; falling back to %s', path, FALLBACK_TRACKER_CONFIG)
+    return FALLBACK_TRACKER_CONFIG
 
 
 def _install_cpu_nms_shim() -> bool:
@@ -112,6 +122,7 @@ class ObjectTracker:
         self._device = select_device(device)
         self._imgsz = inference_size
         self._target_classes: Set[int] = set(classes)
+        self._tracker = _resolve_tracker_config()
         self._warmup(device)
         LOG.info('Using device %s; PTZ pet targets: %s', self._device, ', '.join(COCO_LABELS[c] for c in classes))
 
@@ -134,7 +145,7 @@ class ObjectTracker:
             frame,
             persist=True,
             conf=self._confidence,
-            tracker=TRACKER_CONFIG,
+            tracker=self._tracker,
             device=self._device,
             imgsz=self._imgsz,
             verbose=False,
