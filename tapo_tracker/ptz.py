@@ -14,13 +14,14 @@ TARGET_PRIORITY = ('person', 'cat', 'dog')
 MAX_COMMANDS = 10 ** 9
 QUEUE_POLL_SECONDS = 0.15
 JOIN_TIMEOUT_SECONDS = 5.0
+MIN_MOTOR_STEP = 5
 MAX_PAN_STEP = 360
 MAX_TILT_STEP = 45
 MAX_TARGET_SPEED = 2.0
-MIN_CONT_VELOCITY = 0.22
-VEL_CHANGE_THRESHOLD = 0.15
-VEL_REFRESH_SECONDS = 0.25
-WATCHDOG_SECONDS = 0.45
+MIN_CONT_VELOCITY = 0.5
+VEL_CHANGE_THRESHOLD = 0.25
+VEL_REFRESH_SECONDS = 0.55
+WATCHDOG_SECONDS = 0.85
 EDGE_COAST_SECONDS = 0.25
 
 Command = Tuple[str, float, float]
@@ -74,12 +75,18 @@ def _aim_box(target: Detection, faces: Sequence[Box]) -> Box:
     return max(inside, key=_box_area) if inside else target.box
 
 
+def _snap_step(raw: int, limit: int) -> int:
+    if abs(raw) < MIN_MOTOR_STEP:
+        return 0
+    return _clamp_int(raw, limit)
+
+
 def compute_step(off_x: float, off_y: float, settings: PtzSettings) -> Optional[Tuple[int, int]]:
-    '''Compute a clamped (pan, tilt) step from normalized offsets.'''
-    pan = round(off_x * settings.gain) if abs(off_x) >= settings.dead_zone else 0
-    tilt = round(-off_y * settings.gain) if abs(off_y) >= settings.dead_zone else 0
-    pan = _clamp_int(-pan if settings.invert_x else pan, MAX_PAN_STEP)
-    tilt = _clamp_int(-tilt if settings.invert_y else tilt, MAX_TILT_STEP)
+    '''Compute a clamped (pan, tilt) step, ignoring tiny jitter steps.'''
+    raw_pan = round(off_x * settings.gain) if abs(off_x) >= settings.dead_zone else 0
+    raw_tilt = round(-off_y * settings.gain) if abs(off_y) >= settings.dead_zone else 0
+    pan = _snap_step(-raw_pan if settings.invert_x else raw_pan, MAX_PAN_STEP)
+    tilt = _snap_step(-raw_tilt if settings.invert_y else raw_tilt, MAX_TILT_STEP)
     return (pan, tilt) if pan or tilt else None
 
 

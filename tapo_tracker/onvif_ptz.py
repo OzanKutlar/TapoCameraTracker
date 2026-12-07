@@ -19,9 +19,9 @@ NS_WSSE = 'http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-se
 NS_WSU = 'http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-wssecurity-utility-1.0.xsd'
 PW_DIGEST_TYPE = 'http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-username-token-profile-1.0#PasswordDigest'
 NONCE_ENC_TYPE = 'http://docs.oasis-open.org/wss/2004/01/oasis-200401-wss-soap-message-security-1.0#Base64Binary'
-MIN_AXIS_VELOCITY = 0.25
-MIN_MOVE_SECONDS = 0.08
-MAX_MOVE_SECONDS = 0.50
+PULSE_AXIS_VELOCITY = 0.5
+MIN_MOVE_SECONDS = 0.10
+MAX_MOVE_SECONDS = 0.40
 
 
 def _local_name(tag: str) -> str:
@@ -113,8 +113,7 @@ def _find_profile_token(root: ET.Element) -> str:
 def _axis_velocity(step: int) -> float:
     if step == 0:
         return 0.0
-    magnitude = min(max(abs(step) / 25.0, MIN_AXIS_VELOCITY), 1.0)
-    return magnitude if step > 0 else -magnitude
+    return PULSE_AXIS_VELOCITY if step > 0 else -PULSE_AXIS_VELOCITY
 
 
 def _velocity_and_duration(pan: int, tilt: int) -> Tuple[float, float, float]:
